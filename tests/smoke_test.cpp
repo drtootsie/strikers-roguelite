@@ -474,6 +474,156 @@ void test_mega_ball_scores_and_resets_on_kickoff() {
     assert(!sim.ball().is_mega_strike);
 }
 
+void test_powerup_freeze_field_and_speed_boots() {
+    strikers::PitchConfig cfg{};
+    cfg.auto_spawn_crates = false;
+    strikers::CagePitchSimulation sim{cfg};
+
+    // Freeze Field crate at player 0's position
+    assert(sim.spawn_powerup_crate(strikers::PowerUpType::FreezeField, sim.player(0).pos));
+    assert(sim.active_powerup_crate_count() == 1);
+
+    const auto freeze_res = sim.step(1.0f / 60.0f);
+    assert(freeze_res.powerup_collected == strikers::PowerUpType::FreezeField);
+    assert(freeze_res.powerup_collector_team == strikers::Team::Left);
+    assert(sim.active_powerup_crate_count() == 0);
+    assert(!sim.player(0).is_frozen());
+    assert(sim.player(3).is_frozen());
+    assert(sim.player(4).is_frozen());
+    assert(sim.player(5).is_frozen());
+
+    // Speed Boots crate at player 0's position
+    assert(sim.spawn_powerup_crate(strikers::PowerUpType::SpeedBoots, sim.player(0).pos));
+    const auto boots_res = sim.step(1.0f / 60.0f);
+    assert(boots_res.powerup_collected == strikers::PowerUpType::SpeedBoots);
+    assert(sim.player(0).has_speed_boost());
+
+    strikers::PlayerInput move_right{};
+    move_right.move = {1.0f, 0.0f};
+    move_right.turbo = true;
+    sim.step(1.0f / 60.0f, move_right);
+    assert(sim.player(0).vel.x > cfg.player_speed * 1.4f);
+    assert(std::abs(sim.player(0).turbo_stamina - 1.0f) < 1e-5f);
+}
+
+void test_powerup_shockwave_and_giant_ball() {
+    strikers::PitchConfig cfg{};
+    cfg.auto_spawn_crates = false;
+    strikers::CagePitchSimulation sim{cfg};
+
+    // Place opponent 3 within shockwave radius of player 0
+    sim.player_mut(0).pos = {500.0f, 360.0f};
+    sim.player_mut(3).pos = {580.0f, 360.0f};
+    sim.player_mut(3).vel = {0.0f, 0.0f};
+    assert(sim.spawn_powerup_crate(strikers::PowerUpType::Shockwave, sim.player(0).pos));
+
+    const auto shock_res = sim.step(1.0f / 60.0f);
+    assert(shock_res.powerup_collected == strikers::PowerUpType::Shockwave);
+    assert(sim.shockwave_fx_timer() > 0.0f);
+    assert(sim.player(3).is_stunned());
+    assert(sim.player(3).vel.x > 300.0f);
+
+    // Giant Ball crate
+    assert(sim.spawn_powerup_crate(strikers::PowerUpType::GiantBall, sim.player(0).pos));
+    const auto giant_res = sim.step(1.0f / 60.0f);
+    assert(giant_res.powerup_collected == strikers::PowerUpType::GiantBall);
+    assert(sim.giant_ball_timer() > 0.0f);
+    assert(sim.ball().radius > cfg.ball_radius * 2.0f);
+
+    // Advance past giant_ball_duration and verify ball radius restores
+    const int expire_frames = static_cast<int>(std::ceil(cfg.giant_ball_duration * 60.0f)) + 5;
+    for (int i = 0; i < expire_frames; ++i) {
+        sim.step(1.0f / 60.0f);
+    }
+    assert(std::abs(sim.giant_ball_timer()) < 1e-5f);
+    assert(std::abs(sim.ball().radius - cfg.ball_radius) < 1e-4f);
+}
+
+void test_captain_draft_profiles_and_hyper_strikes() {
+    strikers::PitchConfig cfg{};
+    cfg.auto_spawn_crates = false;
+    strikers::CagePitchSimulation sim{cfg};
+
+    // Enforcer has larger radius and slower movement than Speedster
+    sim.select_left_captain(strikers::CaptainType::Enforcer);
+    assert(sim.left_captain() == strikers::CaptainType::Enforcer);
+    const float enforcer_radius = sim.player(0).radius;
+    strikers::PlayerInput move_right{};
+    move_right.move = {1.0f, 0.0f};
+    sim.step(1.0f / 60.0f, move_right);
+    const float enforcer_vx = sim.player(0).vel.x;
+
+    sim.select_left_captain(strikers::CaptainType::Speedster);
+    assert(sim.left_captain() == strikers::CaptainType::Speedster);
+    const float speedster_radius = sim.player(0).radius;
+    sim.step(1.0f / 60.0f, move_right);
+    const float speedster_vx = sim.player(0).vel.x;
+
+    assert(enforcer_radius > cfg.player_radius);
+    assert(speedster_radius < cfg.player_radius);
+    assert(speedster_vx > enforcer_vx);
+
+    // Test Speedster Hyper Blitz grants speed boost on Mega-Strike
+    sim.reset_kickoff();
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {480.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {p0.pos.x + p0.radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    strikers::PlayerInput hold_x{};
+    hold_x.charge_shot = true;
+    for (int i = 0; i < 65; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    strikers::PlayerInput release_x{};
+    release_x.charge_shot = false;
+    const auto blitz_res = sim.step(1.0f / 60.0f, release_x);
+    assert(blitz_res.mega_strike_fired);
+    assert(blitz_res.hyper_strike_type == strikers::HyperStrikeType::HyperBlitz);
+    assert(sim.player(0).has_speed_boost());
+
+    // Test Playmaker Phantom Curve
+    sim.select_left_captain(strikers::CaptainType::Playmaker);
+    sim.reset_kickoff();
+    sim.player_mut(0).pos = {480.0f, 360.0f};
+    sim.player_mut(0).facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {480.0f + sim.player(0).radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+    for (int i = 0; i < 65; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    const auto curve_res = sim.step(1.0f / 60.0f, release_x);
+    assert(curve_res.mega_strike_fired);
+    assert(curve_res.hyper_strike_type == strikers::HyperStrikeType::PhantomCurve);
+    assert(std::fabs(sim.ball().curve_spin) > 1.0f);
+
+    // Test Enforcer Thunder Slam extended goalie stun
+    sim.select_left_captain(strikers::CaptainType::Enforcer);
+    sim.reset_kickoff();
+    sim.player_mut(0).pos = {cfg.right - 220.0f, cfg.center_y()};
+    sim.player_mut(0).facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {sim.player(0).pos.x + sim.player(0).radius + cfg.ball_radius + 4.0f, cfg.center_y()};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+    sim.player_mut(5).pos = {cfg.right - cfg.goalie_crease_offset, cfg.center_y()};
+    for (int i = 0; i < 75; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    const auto slam_res = sim.step(1.0f / 60.0f, release_x);
+    assert(slam_res.mega_strike_fired);
+    assert(slam_res.hyper_strike_type == strikers::HyperStrikeType::ThunderSlam);
+    bool goalie_hit = false;
+    for (int i = 0; i < 20; ++i) {
+        const auto s = sim.step(1.0f / 60.0f);
+        if (s.goalie_knocked_back) {
+            goalie_hit = true;
+            break;
+        }
+    }
+    assert(goalie_hit);
+    assert(sim.player(5).stun_timer > cfg.mega_goalie_stun_duration * 1.3f);
+}
+
 }  // namespace
 
 int main() {
@@ -492,5 +642,8 @@ int main() {
     test_charged_mega_strike_multiball_and_goalie_knockback();
     test_perfect_skill_shot_timing_and_curve();
     test_mega_ball_scores_and_resets_on_kickoff();
+    test_powerup_freeze_field_and_speed_boots();
+    test_powerup_shockwave_and_giant_ball();
+    test_captain_draft_profiles_and_hyper_strikes();
     return 0;
 }
