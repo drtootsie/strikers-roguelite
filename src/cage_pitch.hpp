@@ -27,6 +27,65 @@ enum class WallSide : uint8_t {
     Right = 4
 };
 
+enum class PowerUpType : uint8_t {
+    None = 0,
+    FreezeField = 1,
+    SpeedBoots = 2,
+    Shockwave = 3,
+    GiantBall = 4
+};
+
+enum class CaptainType : uint8_t {
+    Striker = 0,
+    Enforcer = 1,
+    Playmaker = 2,
+    Speedster = 3
+};
+
+enum class HyperStrikeType : uint8_t {
+    PlasmaVolley = 0,
+    ThunderSlam = 1,
+    PhantomCurve = 2,
+    HyperBlitz = 3
+};
+
+struct CaptainProfile {
+    CaptainType type = CaptainType::Striker;
+    HyperStrikeType hyper_strike = HyperStrikeType::PlasmaVolley;
+    const char* name = "Striker";
+    const char* hyper_name = "Plasma Volley";
+    float speed_mult = 1.0f;
+    float shot_power_mult = 1.0f;
+    float tackle_power_mult = 1.0f;
+    float pass_speed_mult = 1.0f;
+    float turbo_efficiency_mult = 1.0f;
+    float charge_speed_mult = 1.0f;
+    float curve_mult = 1.0f;
+    float radius_mult = 1.0f;
+};
+
+constexpr CaptainProfile get_captain_profile(CaptainType type) noexcept {
+    switch (type) {
+        case CaptainType::Striker:
+            return {CaptainType::Striker, HyperStrikeType::PlasmaVolley,
+                    "Striker", "Plasma Volley",
+                    1.02f, 1.12f, 0.95f, 1.00f, 1.00f, 1.05f, 1.00f, 1.00f};
+        case CaptainType::Enforcer:
+            return {CaptainType::Enforcer, HyperStrikeType::ThunderSlam,
+                    "Enforcer", "Thunder Slam",
+                    0.90f, 1.06f, 1.35f, 0.92f, 0.90f, 0.95f, 0.80f, 1.18f};
+        case CaptainType::Playmaker:
+            return {CaptainType::Playmaker, HyperStrikeType::PhantomCurve,
+                    "Playmaker", "Phantom Curve",
+                    1.04f, 0.98f, 0.95f, 1.22f, 1.08f, 1.15f, 1.65f, 1.00f};
+        case CaptainType::Speedster:
+            return {CaptainType::Speedster, HyperStrikeType::HyperBlitz,
+                    "Speedster", "Hyper Blitz",
+                    1.22f, 0.95f, 0.85f, 1.08f, 1.35f, 1.20f, 1.10f, 0.92f};
+    }
+    return {};
+}
+
 struct Vec2 {
     float x = 0.0f;
     float y = 0.0f;
@@ -147,6 +206,21 @@ struct PitchConfig {
     float goalie_clear_speed = 620.0f;
     float goalie_dive_trigger_dist = 170.0f;
 
+    // On-pitch power-up crate parameters
+    float crate_radius = 16.0f;
+    float crate_spawn_interval = 6.5f;
+    bool auto_spawn_crates = true;
+    float freeze_field_duration = 3.5f;
+    float freeze_speed_multiplier = 0.20f;
+    float speed_boots_duration = 5.0f;
+    float speed_boots_multiplier = 1.45f;
+    float shockwave_radius = 220.0f;
+    float shockwave_knockback_speed = 480.0f;
+    float shockwave_stun_duration = 1.20f;
+    float shockwave_fx_duration = 0.45f;
+    float giant_ball_duration = 6.0f;
+    float giant_ball_scale = 2.2f;
+
     constexpr float width() const noexcept { return right - left; }
     constexpr float height() const noexcept { return bottom - top; }
     constexpr float center_x() const noexcept { return (left + right) * 0.5f; }
@@ -182,8 +256,17 @@ struct BallState {
     float vz = 0.0f;
     float curve_spin = 0.0f;
     bool is_mega_strike = false;
+    HyperStrikeType hyper_strike = HyperStrikeType::PlasmaVolley;
 
     bool is_airborne() const noexcept { return z > 0.5f; }
+};
+
+struct PowerUpCrate {
+    Vec2 pos{0.0f, 0.0f};
+    float radius = 16.0f;
+    PowerUpType type = PowerUpType::None;
+    bool active = false;
+    float pulse_phase = 0.0f;
 };
 
 struct MegaBall {
@@ -193,6 +276,7 @@ struct MegaBall {
     float curve_spin = 0.0f;
     float ttl = 0.0f;
     Team owner = Team::None;
+    HyperStrikeType hyper_strike = HyperStrikeType::PlasmaVolley;
     bool active = false;
 };
 
@@ -210,6 +294,8 @@ struct PlayerState {
     uint8_t id = 0;
     Team team = Team::Left;
     PlayerRole role = PlayerRole::Outfielder;
+    CaptainType captain = CaptainType::Striker;
+    bool is_captain = false;
     Vec2 pos{0.0f, 0.0f};
     Vec2 vel{0.0f, 0.0f};
     Vec2 facing{1.0f, 0.0f};
@@ -218,6 +304,8 @@ struct PlayerState {
     float dive_cooldown = 0.0f;
     float tackle_timer = 0.0f;
     float tackle_cooldown = 0.0f;
+    float speed_boost_timer = 0.0f;
+    float freeze_timer = 0.0f;
     float turbo_stamina = 1.0f;
     float shot_charge = 0.0f;
     float mega_charge = 0.0f;
@@ -226,6 +314,8 @@ struct PlayerState {
     bool is_stunned() const noexcept { return stun_timer > 0.0f; }
     bool is_tackling() const noexcept { return tackle_timer > 0.0f; }
     bool is_goalie() const noexcept { return role == PlayerRole::Goalie; }
+    bool has_speed_boost() const noexcept { return speed_boost_timer > 0.0f; }
+    bool is_frozen() const noexcept { return freeze_timer > 0.0f; }
 };
 
 struct WallSpark {
@@ -249,6 +339,9 @@ struct StepResult {
     bool perfect_skill_shot = false;
     bool goalie_knocked_back = false;
     bool lob_fired = false;
+    PowerUpType powerup_collected = PowerUpType::None;
+    Team powerup_collector_team = Team::None;
+    HyperStrikeType hyper_strike_type = HyperStrikeType::PlasmaVolley;
 };
 
 class CagePitchSimulation {
@@ -256,6 +349,7 @@ public:
     static constexpr size_t kPlayersPerTeam = 3;
     static constexpr size_t kTotalPlayers = 6;
     static constexpr size_t kMaxMegaBalls = 3;
+    static constexpr size_t kMaxCrates = 2;
 
     explicit CagePitchSimulation(const PitchConfig& config = PitchConfig{}) noexcept
         : config_(config) {
@@ -280,6 +374,50 @@ public:
 
     const std::array<WallSpark, 4>& wall_sparks() const noexcept { return wall_sparks_; }
     const std::array<MegaBall, kMaxMegaBalls>& mega_balls() const noexcept { return mega_balls_; }
+    const std::array<PowerUpCrate, kMaxCrates>& crates() const noexcept { return crates_; }
+    size_t active_powerup_crate_count() const noexcept {
+        size_t count = 0;
+        for (const auto& c : crates_) {
+            if (c.active) {
+                ++count;
+            }
+        }
+        return count;
+    }
+    float giant_ball_timer() const noexcept { return giant_ball_timer_; }
+    float shockwave_fx_timer() const noexcept { return shockwave_fx_timer_; }
+    Vec2 shockwave_fx_origin() const noexcept { return shockwave_fx_origin_; }
+
+    CaptainType left_captain() const noexcept { return left_captain_; }
+    CaptainType right_captain() const noexcept { return right_captain_; }
+
+    void select_left_captain(CaptainType captain) noexcept {
+        left_captain_ = captain;
+        apply_captain_to_team(Team::Left, captain);
+    }
+
+    void select_right_captain(CaptainType captain) noexcept {
+        right_captain_ = captain;
+        apply_captain_to_team(Team::Right, captain);
+    }
+
+    bool spawn_powerup_crate(PowerUpType type, Vec2 pos) noexcept {
+        if (type == PowerUpType::None) {
+            return false;
+        }
+        for (auto& c : crates_) {
+            if (!c.active) {
+                c.pos.x = std::clamp(pos.x, config_.left + 70.0f, config_.right - 70.0f);
+                c.pos.y = std::clamp(pos.y, config_.top + 50.0f, config_.bottom - 50.0f);
+                c.radius = config_.crate_radius;
+                c.type = type;
+                c.active = true;
+                c.pulse_phase = 0.0f;
+                return true;
+            }
+        }
+        return false;
+    }
     size_t active_mega_ball_count() const noexcept {
         size_t count = 0;
         for (const auto& mb : mega_balls_) {
@@ -310,31 +448,37 @@ public:
         ball_.vz = 0.0f;
         ball_.curve_spin = 0.0f;
         ball_.is_mega_strike = false;
+        ball_.hyper_strike = HyperStrikeType::PlasmaVolley;
         mega_balls_ = {};
+        giant_ball_timer_ = 0.0f;
+        shockwave_fx_timer_ = 0.0f;
 
         const float cx = config_.center_x();
         const float cy = config_.center_y();
         const float r = config_.player_radius;
 
-        auto make_player = [r](uint8_t id, Team team, PlayerRole role, Vec2 pos, Vec2 facing) noexcept {
+        auto make_player = [r](uint8_t id, Team team, PlayerRole role,
+                              CaptainType cap, bool is_cap, Vec2 pos, Vec2 facing) noexcept {
             PlayerState p{};
             p.id = id;
             p.team = team;
             p.role = role;
+            p.captain = cap;
+            p.is_captain = is_cap;
             p.pos = pos;
             p.facing = facing;
-            p.radius = r;
+            p.radius = is_cap ? (r * get_captain_profile(cap).radius_mult) : r;
             p.turbo_stamina = 1.0f;
             return p;
         };
 
-        players_[0] = make_player(0, Team::Left, PlayerRole::Outfielder, {cx - 140.0f, cy - 90.0f}, {1.0f, 0.0f});
-        players_[1] = make_player(1, Team::Left, PlayerRole::Outfielder, {cx - 140.0f, cy + 90.0f}, {1.0f, 0.0f});
-        players_[2] = make_player(2, Team::Left, PlayerRole::Goalie, {config_.left + config_.goalie_crease_offset, cy}, {1.0f, 0.0f});
+        players_[0] = make_player(0, Team::Left, PlayerRole::Outfielder, left_captain_, true, {cx - 140.0f, cy - 90.0f}, {1.0f, 0.0f});
+        players_[1] = make_player(1, Team::Left, PlayerRole::Outfielder, left_captain_, false, {cx - 140.0f, cy + 90.0f}, {1.0f, 0.0f});
+        players_[2] = make_player(2, Team::Left, PlayerRole::Goalie, left_captain_, false, {config_.left + config_.goalie_crease_offset, cy}, {1.0f, 0.0f});
 
-        players_[3] = make_player(3, Team::Right, PlayerRole::Outfielder, {cx + 140.0f, cy - 90.0f}, {-1.0f, 0.0f});
-        players_[4] = make_player(4, Team::Right, PlayerRole::Outfielder, {cx + 140.0f, cy + 90.0f}, {-1.0f, 0.0f});
-        players_[5] = make_player(5, Team::Right, PlayerRole::Goalie, {config_.right - config_.goalie_crease_offset, cy}, {-1.0f, 0.0f});
+        players_[3] = make_player(3, Team::Right, PlayerRole::Outfielder, right_captain_, true, {cx + 140.0f, cy - 90.0f}, {-1.0f, 0.0f});
+        players_[4] = make_player(4, Team::Right, PlayerRole::Outfielder, right_captain_, false, {cx + 140.0f, cy + 90.0f}, {-1.0f, 0.0f});
+        players_[5] = make_player(5, Team::Right, PlayerRole::Goalie, right_captain_, false, {config_.right - config_.goalie_crease_offset, cy}, {-1.0f, 0.0f});
 
         wall_sparks_ = {};
         prev_charge_shot_ = false;
@@ -345,6 +489,9 @@ public:
         score_right_ = 0;
         last_goal_team_ = Team::None;
         active_left_index_ = 0;
+        crates_ = {};
+        crate_spawn_timer_ = config_.crate_spawn_interval * 0.5f;
+        crate_spawn_seq_ = 0;
         reset_kickoff();
     }
 
@@ -362,6 +509,17 @@ public:
 
         update_players(dt, active_input, shot_released, result);
         resolve_player_collisions(result);
+        update_powerup_crates(dt, result);
+
+        if (giant_ball_timer_ > 0.0f) {
+            giant_ball_timer_ = std::max(0.0f, giant_ball_timer_ - dt);
+            ball_.radius = (giant_ball_timer_ > 0.0f)
+                ? (config_.ball_radius * config_.giant_ball_scale)
+                : config_.ball_radius;
+        }
+        if (shockwave_fx_timer_ > 0.0f) {
+            shockwave_fx_timer_ = std::max(0.0f, shockwave_fx_timer_ - dt);
+        }
 
         // Apply Magnus curve spin if active
         if (std::fabs(ball_.curve_spin) > 1e-4f && length(ball_.vel) > 40.0f) {
@@ -513,6 +671,25 @@ public:
     }
 
 private:
+    static CaptainProfile player_profile(const PlayerState& p) noexcept {
+        if (p.is_captain) {
+            return get_captain_profile(p.captain);
+        }
+        return CaptainProfile{};
+    }
+
+    void apply_captain_to_team(Team team, CaptainType captain) noexcept {
+        const CaptainProfile profile = get_captain_profile(captain);
+        for (auto& p : players_) {
+            if (p.team == team) {
+                p.captain = captain;
+                if (p.is_captain) {
+                    p.radius = config_.player_radius * profile.radius_mult;
+                }
+            }
+        }
+    }
+
     size_t find_other_left_outfielder() const noexcept {
         for (size_t i = 0; i < kPlayersPerTeam; ++i) {
             if (i != active_left_index_ && !players_[i].is_goalie()) {
@@ -542,7 +719,8 @@ private:
                 dir = active.facing;
             }
 
-            ball_.vel = dir * config_.pass_speed;
+            const CaptainProfile profile = player_profile(active);
+            ball_.vel = dir * (config_.pass_speed * profile.pass_speed_mult);
             ball_.z = 0.0f;
             ball_.vz = 0.0f;
             ball_.curve_spin = 0.0f;
@@ -589,7 +767,9 @@ private:
             ? (ball_.vel.x < -40.0f)
             : (ball_.vel.x > 40.0f);
 
-        if (ball_on_my_half &&
+        const bool frozen = goalie.is_frozen();
+        if (!frozen &&
+            ball_on_my_half &&
             (ball_approaching || dist_to_ball < config_.goalie_dive_trigger_dist * 0.6f) &&
             dist_to_ball <= config_.goalie_dive_trigger_dist &&
             goalie.dive_cooldown <= 0.0f &&
@@ -606,7 +786,8 @@ private:
         const float dist = length(delta);
         if (dist > 2.0f) {
             const Vec2 dir = delta * (1.0f / dist);
-            const float speed = std::min(config_.goalie_speed, dist * 12.0f);
+            const float max_speed = config_.goalie_speed * (frozen ? config_.freeze_speed_multiplier : 1.0f);
+            const float speed = std::min(max_speed, dist * 12.0f);
             goalie.vel = dir * speed;
             goalie.facing = {is_left ? 1.0f : -1.0f, 0.0f};
         } else {
@@ -631,7 +812,10 @@ private:
             p.dive_cooldown = std::max(0.0f, p.dive_cooldown - dt);
             p.tackle_timer = std::max(0.0f, p.tackle_timer - dt);
             p.tackle_cooldown = std::max(0.0f, p.tackle_cooldown - dt);
+            p.speed_boost_timer = std::max(0.0f, p.speed_boost_timer - dt);
+            p.freeze_timer = std::max(0.0f, p.freeze_timer - dt);
 
+            const CaptainProfile profile = player_profile(p);
             bool actively_driven = false;
             if (p.is_stunned()) {
                 p.shot_charge = 0.0f;
@@ -644,7 +828,8 @@ private:
                     if (move_len > 1e-4f) {
                         p.facing = active_input.move * (1.0f / move_len);
                     }
-                    p.vel = p.facing * config_.player_tackle_speed;
+                    const float freeze_mult = p.is_frozen() ? config_.freeze_speed_multiplier : 1.0f;
+                    p.vel = p.facing * (config_.player_tackle_speed * profile.speed_mult * freeze_mult);
                     p.tackle_timer = config_.tackle_duration;
                     p.tackle_cooldown = config_.tackle_cooldown;
                     p.shot_charge = 0.0f;
@@ -654,23 +839,31 @@ private:
                 } else if (p.is_tackling()) {
                     actively_driven = true;
                 } else {
-                    float speed_mult = 1.0f;
-                    if (active_input.turbo && move_len > 1e-4f && p.turbo_stamina > 0.0f) {
+                    float speed_mult = profile.speed_mult;
+                    if (p.has_speed_boost()) {
+                        speed_mult *= config_.speed_boots_multiplier;
+                    }
+                    if (p.is_frozen()) {
+                        speed_mult *= config_.freeze_speed_multiplier;
+                    }
+                    if (active_input.turbo && move_len > 1e-4f && (p.turbo_stamina > 0.0f || p.has_speed_boost())) {
                         speed_mult *= config_.turbo_speed_multiplier;
-                        p.turbo_stamina = std::max(0.0f, p.turbo_stamina - config_.turbo_drain_rate * dt);
+                        if (!p.has_speed_boost()) {
+                            p.turbo_stamina = std::max(0.0f, p.turbo_stamina - (config_.turbo_drain_rate / profile.turbo_efficiency_mult) * dt);
+                        }
                         p.is_using_turbo = true;
                     } else {
                         p.is_using_turbo = false;
                         if (!active_input.turbo) {
-                            p.turbo_stamina = std::min(1.0f, p.turbo_stamina + config_.turbo_regen_rate * dt);
+                            p.turbo_stamina = std::min(1.0f, p.turbo_stamina + (config_.turbo_regen_rate * profile.turbo_efficiency_mult) * dt);
                         }
                     }
 
                     if (active_input.charge_shot) {
                         if (p.shot_charge < 1.0f) {
-                            p.shot_charge = std::min(1.0f, p.shot_charge + dt / config_.shot_charge_time);
+                            p.shot_charge = std::min(1.0f, p.shot_charge + (dt * profile.charge_speed_mult) / config_.shot_charge_time);
                         } else {
-                            p.mega_charge = std::min(1.0f, p.mega_charge + dt / config_.mega_charge_time);
+                            p.mega_charge = std::min(1.0f, p.mega_charge + (dt * profile.charge_speed_mult) / config_.mega_charge_time);
                         }
                         speed_mult *= config_.charge_move_multiplier;
                     }
@@ -692,7 +885,7 @@ private:
                 p.is_using_turbo = false;
                 p.shot_charge = 0.0f;
                 p.mega_charge = 0.0f;
-                p.turbo_stamina = std::min(1.0f, p.turbo_stamina + config_.turbo_regen_rate * dt);
+                p.turbo_stamina = std::min(1.0f, p.turbo_stamina + (config_.turbo_regen_rate * profile.turbo_efficiency_mult) * dt);
             }
 
             p.pos += p.vel * dt;
@@ -768,13 +961,15 @@ private:
 
                     if (a.team != b.team) {
                         if (a.is_tackling() && !b.is_stunned()) {
-                            b.vel = normal * config_.tackle_knockback_speed;
-                            b.stun_timer = std::max(b.stun_timer, config_.tackle_stun_duration);
+                            const CaptainProfile prof_a = player_profile(a);
+                            b.vel = normal * (config_.tackle_knockback_speed * prof_a.tackle_power_mult);
+                            b.stun_timer = std::max(b.stun_timer, config_.tackle_stun_duration * prof_a.tackle_power_mult);
                             result.tackle_hit = true;
                         }
                         if (b.is_tackling() && !a.is_stunned()) {
-                            a.vel = normal * (-config_.tackle_knockback_speed);
-                            a.stun_timer = std::max(a.stun_timer, config_.tackle_stun_duration);
+                            const CaptainProfile prof_b = player_profile(b);
+                            a.vel = normal * (-config_.tackle_knockback_speed * prof_b.tackle_power_mult);
+                            a.stun_timer = std::max(a.stun_timer, config_.tackle_stun_duration * prof_b.tackle_power_mult);
                             result.tackle_hit = true;
                         }
                     }
@@ -803,11 +998,17 @@ private:
 
             if (i == active_left_index_ && !p.is_stunned() && dist_sq <= kick_dist * kick_dist) {
                 if (shot_released) {
+                    const CaptainProfile profile = player_profile(p);
                     const float charge = std::clamp(p.shot_charge, 0.0f, 1.0f);
                     const float mega = std::clamp(p.mega_charge, 0.0f, 1.0f);
                     const bool is_mega = (charge >= 0.99f && mega >= config_.mega_strike_threshold);
-                    const bool is_perfect = is_mega &&
-                        (mega >= config_.skill_sweet_spot_min && mega <= config_.skill_sweet_spot_max);
+                    const float sweet_min = (profile.hyper_strike == HyperStrikeType::PhantomCurve)
+                        ? std::max(0.45f, config_.skill_sweet_spot_min - 0.08f)
+                        : config_.skill_sweet_spot_min;
+                    const float sweet_max = (profile.hyper_strike == HyperStrikeType::PhantomCurve)
+                        ? std::min(0.98f, config_.skill_sweet_spot_max + 0.03f)
+                        : config_.skill_sweet_spot_max;
+                    const bool is_perfect = is_mega && (mega >= sweet_min && mega <= sweet_max);
 
                     Vec2 shot_dir = p.facing;
                     const float dir_len = length(shot_dir);
@@ -818,25 +1019,40 @@ private:
                     if (move_len > 1e-4f && charge >= config_.charged_shot_threshold) {
                         const Vec2 move_dir = active_input.move * (1.0f / move_len);
                         const float cross = shot_dir.x * move_dir.y - shot_dir.y * move_dir.x;
-                        curve_spin = cross * config_.shot_curve_strength;
+                        curve_spin = cross * config_.shot_curve_strength * profile.curve_mult;
                     }
 
                     if (is_mega) {
-                        const float speed = config_.mega_strike_speed +
+                        float speed = config_.mega_strike_speed +
                             (is_perfect ? config_.skill_perfect_speed_bonus : 0.0f);
+                        if (profile.hyper_strike == HyperStrikeType::PlasmaVolley) {
+                            speed *= 1.12f;
+                        } else if (profile.hyper_strike == HyperStrikeType::HyperBlitz) {
+                            speed *= 1.10f;
+                            p.speed_boost_timer = std::max(p.speed_boost_timer, 3.0f);
+                        } else if (profile.hyper_strike == HyperStrikeType::PhantomCurve) {
+                            curve_spin *= 1.45f;
+                            if (std::fabs(curve_spin) < 0.2f) {
+                                const float goal_dir_y = (p.pos.y > config_.center_y()) ? -1.0f : 1.0f;
+                                curve_spin = goal_dir_y * config_.shot_curve_strength * profile.curve_mult;
+                            }
+                        }
+
                         ball_.vel = shot_dir * speed;
                         ball_.z = 0.0f;
                         ball_.vz = 0.0f;
                         ball_.curve_spin = curve_spin;
                         ball_.is_mega_strike = true;
-                        spawn_mega_balls(p.team, ball_.pos, shot_dir, speed * 0.95f, curve_spin, is_perfect);
+                        ball_.hyper_strike = profile.hyper_strike;
+                        spawn_mega_balls(p.team, profile.hyper_strike, ball_.pos, shot_dir, speed * 0.95f, curve_spin, is_perfect);
                         result.shot_fired = true;
                         result.charged_shot = true;
                         result.mega_strike_fired = true;
                         result.perfect_skill_shot = is_perfect;
+                        result.hyper_strike_type = profile.hyper_strike;
                     } else {
-                        const float speed = config_.player_kick_speed +
-                            (config_.charged_shot_speed - config_.player_kick_speed) * charge;
+                        const float speed = (config_.player_kick_speed +
+                            (config_.charged_shot_speed - config_.player_kick_speed) * charge) * profile.shot_power_mult;
                         ball_.vel = shot_dir * speed;
                         ball_.z = 0.0f;
                         ball_.vz = 0.0f;
@@ -881,8 +1097,9 @@ private:
                     if (ball_.is_mega_strike) {
                         const float bspeed = length(ball_.vel);
                         const Vec2 impact_dir = (bspeed > 1e-4f) ? (ball_.vel * (1.0f / bspeed)) : (normal * -1.0f);
-                        p.stun_timer = config_.mega_goalie_stun_duration;
-                        p.vel = impact_dir * config_.mega_goalie_knockback_speed;
+                        const bool is_thunder = (ball_.hyper_strike == HyperStrikeType::ThunderSlam);
+                        p.stun_timer = config_.mega_goalie_stun_duration * (is_thunder ? 1.65f : 1.0f);
+                        p.vel = impact_dir * (config_.mega_goalie_knockback_speed * (is_thunder ? 1.35f : 1.0f));
                         ball_.is_mega_strike = false;
                         ball_.curve_spin = 0.0f;
                         ball_.vel = normal * (config_.goalie_clear_speed * 0.45f);
@@ -919,8 +1136,8 @@ private:
         }
     }
 
-    void spawn_mega_balls(Team owner, Vec2 origin, Vec2 dir, float speed,
-                          float curve_spin, bool is_perfect) noexcept {
+    void spawn_mega_balls(Team owner, HyperStrikeType hyper_strike, Vec2 origin, Vec2 dir,
+                          float speed, float curve_spin, bool is_perfect) noexcept {
         const float spread = config_.mega_ball_spread_rad;
         const std::array<float, kMaxMegaBalls> angles{-spread, spread, -spread * 1.7f};
         const size_t count = is_perfect ? 3 : 2;
@@ -937,6 +1154,7 @@ private:
             mb.curve_spin = curve_spin;
             mb.ttl = config_.mega_ball_lifetime;
             mb.owner = owner;
+            mb.hyper_strike = hyper_strike;
             mb.active = true;
         }
     }
@@ -1024,8 +1242,9 @@ private:
                         const Vec2 impact_dir = (mspeed > 1e-4f)
                             ? (mb.vel * (1.0f / mspeed))
                             : Vec2{(p.team == Team::Right) ? 1.0f : -1.0f, 0.0f};
-                        p.stun_timer = config_.mega_goalie_stun_duration;
-                        p.vel = impact_dir * config_.mega_goalie_knockback_speed;
+                        const bool is_thunder = (mb.hyper_strike == HyperStrikeType::ThunderSlam);
+                        p.stun_timer = config_.mega_goalie_stun_duration * (is_thunder ? 1.65f : 1.0f);
+                        p.vel = impact_dir * (config_.mega_goalie_knockback_speed * (is_thunder ? 1.35f : 1.0f));
                         result.goalie_knocked_back = true;
                     }
                     break;
@@ -1034,9 +1253,112 @@ private:
         }
     }
 
+    void update_powerup_crates(float dt, StepResult& result) noexcept {
+        if (config_.auto_spawn_crates) {
+            crate_spawn_timer_ -= dt;
+            if (crate_spawn_timer_ <= 0.0f) {
+                crate_spawn_timer_ = config_.crate_spawn_interval;
+                if (active_powerup_crate_count() < kMaxCrates) {
+                    static constexpr std::array<PowerUpType, 4> kTypes{
+                        PowerUpType::FreezeField,
+                        PowerUpType::SpeedBoots,
+                        PowerUpType::Shockwave,
+                        PowerUpType::GiantBall
+                    };
+                    static constexpr std::array<Vec2, 4> kSpots{{
+                        {440.0f, 220.0f},
+                        {840.0f, 500.0f},
+                        {640.0f, 180.0f},
+                        {640.0f, 540.0f}
+                    }};
+                    const size_t idx = crate_spawn_seq_ % kTypes.size();
+                    ++crate_spawn_seq_;
+                    spawn_powerup_crate(kTypes[idx], kSpots[(idx + crate_spawn_seq_) % kSpots.size()]);
+                }
+            }
+        }
+
+        for (auto& crate : crates_) {
+            if (!crate.active) {
+                continue;
+            }
+            crate.pulse_phase += dt * 4.0f;
+
+            for (auto& p : players_) {
+                if (p.is_goalie() || p.is_stunned()) {
+                    continue;
+                }
+                const Vec2 delta = p.pos - crate.pos;
+                const float min_dist = p.radius + crate.radius;
+                if (dot(delta, delta) <= min_dist * min_dist) {
+                    const PowerUpType collected_type = crate.type;
+                    crate.active = false;
+                    apply_powerup(p, collected_type, result);
+                    break;
+                }
+            }
+        }
+    }
+
+    void apply_powerup(PlayerState& collector, PowerUpType type, StepResult& result) noexcept {
+        result.powerup_collected = type;
+        result.powerup_collector_team = collector.team;
+
+        switch (type) {
+            case PowerUpType::FreezeField: {
+                for (auto& p : players_) {
+                    if (p.team != collector.team) {
+                        p.freeze_timer = std::max(p.freeze_timer, config_.freeze_field_duration);
+                    }
+                }
+                break;
+            }
+            case PowerUpType::SpeedBoots: {
+                collector.speed_boost_timer = std::max(collector.speed_boost_timer, config_.speed_boots_duration);
+                collector.turbo_stamina = 1.0f;
+                break;
+            }
+            case PowerUpType::Shockwave: {
+                shockwave_fx_origin_ = collector.pos;
+                shockwave_fx_timer_ = config_.shockwave_fx_duration;
+                const float r_sq = config_.shockwave_radius * config_.shockwave_radius;
+                for (auto& p : players_) {
+                    if (p.team == collector.team) {
+                        continue;
+                    }
+                    const Vec2 delta = p.pos - collector.pos;
+                    const float d_sq = dot(delta, delta);
+                    if (d_sq <= r_sq) {
+                        const float d = std::sqrt(d_sq);
+                        const Vec2 dir = (d > 1e-4f) ? (delta * (1.0f / d)) : Vec2{(collector.team == Team::Left) ? 1.0f : -1.0f, 0.0f};
+                        p.vel = dir * config_.shockwave_knockback_speed;
+                        p.stun_timer = std::max(p.stun_timer, config_.shockwave_stun_duration);
+                    }
+                }
+                const Vec2 ball_delta = ball_.pos - collector.pos;
+                const float bd_sq = dot(ball_delta, ball_delta);
+                if (bd_sq <= r_sq) {
+                    const float bd = std::sqrt(bd_sq);
+                    const Vec2 bdir = (bd > 1e-4f) ? (ball_delta * (1.0f / bd)) : collector.facing;
+                    ball_.vel += bdir * (config_.shockwave_knockback_speed * 0.75f);
+                }
+                break;
+            }
+            case PowerUpType::GiantBall: {
+                giant_ball_timer_ = config_.giant_ball_duration;
+                ball_.radius = config_.ball_radius * config_.giant_ball_scale;
+                break;
+            }
+            case PowerUpType::None:
+            default:
+                break;
+        }
+    }
+
     PitchConfig config_{};
     BallState ball_{};
     std::array<MegaBall, kMaxMegaBalls> mega_balls_{};
+    std::array<PowerUpCrate, kMaxCrates> crates_{};
     std::array<PlayerState, kTotalPlayers> players_{};
     std::array<WallSpark, 4> wall_sparks_{};
     size_t active_left_index_ = 0;
@@ -1044,6 +1366,13 @@ private:
     int score_right_ = 0;
     Team last_goal_team_ = Team::None;
     bool prev_charge_shot_ = false;
+    float crate_spawn_timer_ = 3.25f;
+    size_t crate_spawn_seq_ = 0;
+    float giant_ball_timer_ = 0.0f;
+    float shockwave_fx_timer_ = 0.0f;
+    Vec2 shockwave_fx_origin_{0.0f, 0.0f};
+    CaptainType left_captain_ = CaptainType::Striker;
+    CaptainType right_captain_ = CaptainType::Enforcer;
 };
 
 }  // namespace strikers
