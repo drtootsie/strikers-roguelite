@@ -1,8 +1,10 @@
 #include "cage_pitch.hpp"
+#include "tournament.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -624,6 +626,157 @@ void test_captain_draft_profiles_and_hyper_strikes() {
     assert(sim.player(5).stun_timer > cfg.mega_goalie_stun_duration * 1.3f);
 }
 
+void test_tournament_4_round_bracket_and_relic_draft() {
+    strikers::TournamentRun run{};
+    run.start_new_run(strikers::CaptainType::Playmaker, 42);
+    assert(run.phase() == strikers::TournamentPhase::InMatch);
+    assert(run.current_round() == 0);
+    assert(!run.current_opponent().is_boss);
+
+    // Win Rounds 1, 2, 3 and draft 1-of-3 unique relics between matches
+    for (size_t round = 0; round < 3; ++round) {
+        assert(run.current_round() == round);
+        assert(run.record_match_result(2, 1));
+        assert(run.phase() == strikers::TournamentPhase::RelicDraft);
+
+        const auto& offer = run.relic_offer();
+        assert(offer[0] != offer[1]);
+        assert(offer[1] != offer[2]);
+        assert(offer[0] != offer[2]);
+        for (const auto r : offer) {
+            assert(!run.has_relic(r));
+        }
+
+        const strikers::RelicType picked = offer[round % 3];
+        assert(run.pick_relic(round % 3));
+        assert(run.has_relic(picked));
+        assert(run.owned_relic_count() == round + 1);
+        assert(run.phase() == strikers::TournamentPhase::InMatch);
+    }
+
+    // Round 4 must be Boss Squad: Iron Strikers
+    assert(run.current_round() == 3);
+    const auto& boss = run.current_opponent();
+    assert(boss.is_boss);
+    assert(std::strcmp(boss.squad_name, "Iron Strikers") == 0);
+
+    strikers::CagePitchSimulation sim{};
+    run.configure_match(sim, false);
+    assert(sim.left_captain() == strikers::CaptainType::Playmaker);
+    assert(sim.right_captain() == boss.captain);
+    assert(sim.active_relic_count() == 3);
+
+    // Defeating Iron Strikers crowns Champion
+    assert(run.record_match_result(3, 2));
+    assert(run.phase() == strikers::TournamentPhase::Champion);
+    assert(run.rounds_cleared() == 4);
+
+    // Losing a match in knockout bracket eliminates the player
+    strikers::TournamentRun ko_run{};
+    ko_run.start_new_run(strikers::CaptainType::Striker, 7);
+    assert(ko_run.record_match_result(2, 0));
+    assert(ko_run.pick_relic(0));
+    assert(!ko_run.record_match_result(1, 2));
+    assert(ko_run.phase() == strikers::TournamentPhase::Eliminated);
+}
+
+void test_relic_effects_in_simulation() {
+    // 1. Bumper Walls: higher rebound speed than baseline
+    {
+        strikers::PitchConfig cfg{};
+        cfg.auto_spawn_crates = false;
+        strikers::CagePitchSimulation base_sim{cfg};
+        strikers::CagePitchSimulation bumper_sim{cfg};
+        bumper_sim.add_relic(strikers::RelicType::BumperWalls);
+
+        base_sim.ball_mut().pos = {640.0f, cfg.top + cfg.ball_radius + 1.0f};
+        base_sim.ball_mut().vel = {0.0f, -300.0f};
+        bumper_sim.ball_mut().pos = base_sim.ball().pos;
+        bumper_sim.ball_mut().vel = base_sim.ball().vel;
+
+        const auto r1 = base_sim.step(1.0f / 60.0f);
+        const auto r2 = bumper_sim.step(1.0f / 60.0f);
+        assert(r1.hit_wall && r2.hit_wall);
+        assert(bumper_sim.ball().vel.y > base_sim.ball().vel.y + 50.0f);
+    }
+
+    // 2. Magnetic Ball: pulls loose ball toward active Left player
+    {
+        strikers::PitchConfig cfg{};
+        cfg.auto_spawn_crates = false;
+        strikers::CagePitchSimulation sim{cfg};
+        sim.add_relic(strikers::RelicType::MagneticBall);
+        sim.player_mut(0).pos = {500.0f, 360.0f};
+        sim.ball_mut().pos = {600.0f, 360.0f};
+        sim.ball_mut().vel = {0.0f, 0.0f};
+        sim.step(1.0f / 60.0f);
+        assert(sim.ball().vel.x < -3.0f);
+    }
+
+    // 3. Giant Goalposts: widens Right goal mouth so edge shot scores
+    {
+        strikers::PitchConfig cfg{};
+        cfg.auto_spawn_crates = false;
+        strikers::CagePitchSimulation sim{cfg};
+        sim.add_relic(strikers::RelicType::GiantGoalposts);
+        assert(sim.right_goal_top() < cfg.goal_top - 20.0f);
+        assert(sim.right_goal_bottom() > cfg.goal_bottom + 20.0f);
+
+        sim.ball_mut().pos = {cfg.right + cfg.ball_radius - 1.0f, cfg.goal_top - 16.0f};
+        sim.ball_mut().vel = {400.0f, 0.0f};
+        const auto res = sim.step(1.0f / 60.0f);
+        assert(res.scored_by == strikers::Team::Left);
+    }
+
+    // 4. Teleport Pass: warps ball directly to receiving teammate
+    {
+        strikers::PitchConfig cfg{};
+        cfg.auto_spawn_crates = false;
+        strikers::CagePitchSimulation sim{cfg};
+        sim.add_relic(strikers::RelicType::TeleportPass);
+        sim.player_mut(0).pos = {300.0f, 200.0f};
+        sim.player_mut(1).pos = {800.0f, 500.0f};
+        sim.player_mut(1).facing = {1.0f, 0.0f};
+        sim.ball_mut().pos = {320.0f, 200.0f};
+
+        strikers::PlayerInput pass_in{};
+        pass_in.pass_or_switch = true;
+        const auto res = sim.step(1.0f / 60.0f, pass_in);
+        assert(res.pass_fired);
+        assert(res.teleport_pass_triggered);
+        assert(sim.ball().pos.x > 780.0f);
+        assert(sim.ball().pos.y > 470.0f);
+    }
+
+    // 5. Chain Lightning Tackles: tackling one foe stuns nearby foe
+    {
+        strikers::PitchConfig cfg{};
+        cfg.auto_spawn_crates = false;
+        strikers::CagePitchSimulation sim{cfg};
+        sim.add_relic(strikers::RelicType::ChainLightningTackles);
+        sim.player_mut(0).pos = {500.0f, 360.0f};
+        sim.player_mut(0).facing = {1.0f, 0.0f};
+        sim.player_mut(3).pos = {542.0f, 360.0f};
+        sim.player_mut(4).pos = {620.0f, 360.0f};
+
+        strikers::PlayerInput tackle_in{};
+        tackle_in.move = {1.0f, 0.0f};
+        tackle_in.tackle = true;
+
+        bool chained = false;
+        for (int i = 0; i < 12; ++i) {
+            const auto res = sim.step(1.0f / 60.0f, (i == 0) ? tackle_in : strikers::PlayerInput{});
+            if (res.chain_lightning_triggered) {
+                chained = true;
+                break;
+            }
+        }
+        assert(chained);
+        assert(sim.player(3).is_stunned());
+        assert(sim.player(4).is_stunned());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -645,5 +798,7 @@ int main() {
     test_powerup_freeze_field_and_speed_boots();
     test_powerup_shockwave_and_giant_ball();
     test_captain_draft_profiles_and_hyper_strikes();
+    test_tournament_4_round_bracket_and_relic_draft();
+    test_relic_effects_in_simulation();
     return 0;
 }
