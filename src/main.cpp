@@ -4,38 +4,316 @@
 #include <SDL.h>
 #endif
 #if defined(WINAPI_FAMILY) && (WINAPI_FAMILY == WINAPI_FAMILY_APP)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 int SDL_main(int argc, char* argv[]);
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     return SDL_WinRTRunApp(SDL_main, nullptr);
 }
 #endif
+
+#include "cage_pitch.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
+
+namespace {
+
+SDL_Rect to_sdl_rect(const strikers::RectF& r) noexcept {
+    return SDL_Rect{
+        static_cast<int>(std::lround(r.x)),
+        static_cast<int>(std::lround(r.y)),
+        static_cast<int>(std::lround(r.w)),
+        static_cast<int>(std::lround(r.h))
+    };
+}
+
+void draw_filled_circle(SDL_Renderer* renderer, float cx, float cy, float radius) noexcept {
+    const int icx = static_cast<int>(std::lround(cx));
+    const int icy = static_cast<int>(std::lround(cy));
+    const int r = static_cast<int>(std::lround(radius));
+    for (int dy = -r; dy <= r; ++dy) {
+        const int dx = static_cast<int>(std::sqrt(static_cast<float>(r * r - dy * dy)));
+        SDL_RenderDrawLine(renderer, icx - dx, icy + dy, icx + dx, icy + dy);
+    }
+}
+
+void draw_circle_outline(SDL_Renderer* renderer, float cx, float cy, float radius, int segments = 24) noexcept {
+    constexpr float kTwoPi = 6.28318530718f;
+    for (int i = 0; i < segments; ++i) {
+        const float a0 = kTwoPi * static_cast<float>(i) / static_cast<float>(segments);
+        const float a1 = kTwoPi * static_cast<float>(i + 1) / static_cast<float>(segments);
+        const int x0 = static_cast<int>(std::lround(cx + std::cos(a0) * radius));
+        const int y0 = static_cast<int>(std::lround(cy + std::sin(a0) * radius));
+        const int x1 = static_cast<int>(std::lround(cx + std::cos(a1) * radius));
+        const int y1 = static_cast<int>(std::lround(cy + std::sin(a1) * radius));
+        SDL_RenderDrawLine(renderer, x0, y0, x1, y1);
+    }
+}
+
+void draw_pitch_markings(SDL_Renderer* renderer, const strikers::PitchConfig& cfg) noexcept {
+    const SDL_Rect pitch = to_sdl_rect(cfg.pitch_rect());
+    SDL_SetRenderDrawColor(renderer, 18, 78, 42, 255);
+    SDL_RenderFillRect(renderer, &pitch);
+
+    // Alternating mowed turf stripes
+    const int stripe_count = 10;
+    const int stripe_w = pitch.w / stripe_count;
+    SDL_SetRenderDrawColor(renderer, 22, 92, 50, 255);
+    for (int i = 0; i < stripe_count; i += 2) {
+        SDL_Rect stripe{pitch.x + i * stripe_w, pitch.y, stripe_w, pitch.h};
+        SDL_RenderFillRect(renderer, &stripe);
+    }
+
+    // Halfway line and center circle
+    SDL_SetRenderDrawColor(renderer, 226, 232, 240, 180);
+    const int cx = static_cast<int>(std::lround(cfg.center_x()));
+    const int cy = static_cast<int>(std::lround(cfg.center_y()));
+    SDL_RenderDrawLine(renderer, cx, pitch.y, cx, pitch.y + pitch.h);
+    draw_circle_outline(renderer, cfg.center_x(), cfg.center_y(), 72.0f, 32);
+    draw_filled_circle(renderer, static_cast<float>(cx), static_cast<float>(cy), 4.0f);
+
+    // Goalie crease boxes
+    const int crease_w = 88;
+    const int crease_h = static_cast<int>(std::lround(cfg.goal_bottom - cfg.goal_top)) + 40;
+    const int crease_y = cy - crease_h / 2;
+    SDL_Rect left_crease{pitch.x, crease_y, crease_w, crease_h};
+    SDL_Rect right_crease{pitch.x + pitch.w - crease_w, crease_y, crease_w, crease_h};
+    SDL_RenderDrawRect(renderer, &left_crease);
+    SDL_RenderDrawRect(renderer, &right_crease);
+}
+
+void draw_goal_boxes(SDL_Renderer* renderer, const strikers::PitchConfig& cfg) noexcept {
+    const SDL_Rect left_box = to_sdl_rect(cfg.left_goal_box());
+    const SDL_Rect right_box = to_sdl_rect(cfg.right_goal_box());
+
+    auto render_box = [&](const SDL_Rect& box, Uint8 r, Uint8 g, Uint8 b) {
+        SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
+        SDL_RenderFillRect(renderer, &box);
+
+        // Net mesh lines
+        SDL_SetRenderDrawColor(renderer, r, g, b, 110);
+        for (int x = box.x + 10; x < box.x + box.w; x += 10) {
+            SDL_RenderDrawLine(renderer, x, box.y, x, box.y + box.h);
+        }
+        for (int y = box.y + 12; y < box.y + box.h; y += 12) {
+            SDL_RenderDrawLine(renderer, box.x, y, box.x + box.w, y);
+        }
+
+        SDL_SetRenderDrawColor(renderer, r, g, b, 255);
+        SDL_RenderDrawRect(renderer, &box);
+    };
+
+    render_box(left_box, 56, 189, 248);
+    render_box(right_box, 244, 63, 94);
+
+    // Goalposts
+    for (const auto& post : cfg.goalposts()) {
+        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        draw_filled_circle(renderer, post.x, post.y, cfg.post_radius);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        draw_circle_outline(renderer, post.x, post.y, cfg.post_radius, 16);
+    }
+}
+
+void draw_electric_segment(SDL_Renderer* renderer, float x0, float y0, float x1, float y1,
+                           int segments, float jitter, uint32_t seed) noexcept {
+    float prev_x = x0;
+    float prev_y = y0;
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len = std::hypot(dx, dy);
+    const float nx = (len > 1e-4f) ? (-dy / len) : 0.0f;
+    const float ny = (len > 1e-4f) ? (dx / len) : 0.0f;
+
+    for (int i = 1; i <= segments; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(segments);
+        float px = x0 + dx * t;
+        float py = y0 + dy * t;
+        if (i < segments) {
+            const float wave = std::sin(static_cast<float>(i) * 2.7f + static_cast<float>(seed) * 0.025f);
+            px += nx * wave * jitter;
+            py += ny * wave * jitter;
+        }
+        SDL_RenderDrawLine(renderer,
+                           static_cast<int>(std::lround(prev_x)),
+                           static_cast<int>(std::lround(prev_y)),
+                           static_cast<int>(std::lround(px)),
+                           static_cast<int>(std::lround(py)));
+        prev_x = px;
+        prev_y = py;
+    }
+}
+
+void draw_electric_fence(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim, uint32_t ticks_ms) noexcept {
+    const auto& cfg = sim.config();
+
+    // Base electrified perimeter rails
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    SDL_RenderDrawLine(renderer, static_cast<int>(cfg.left), static_cast<int>(cfg.top),
+                       static_cast<int>(cfg.right), static_cast<int>(cfg.top));
+    SDL_RenderDrawLine(renderer, static_cast<int>(cfg.left), static_cast<int>(cfg.bottom),
+                       static_cast<int>(cfg.right), static_cast<int>(cfg.bottom));
+
+    // Left & right walls outside goal mouths
+    SDL_RenderDrawLine(renderer, static_cast<int>(cfg.left), static_cast<int>(cfg.top),
+                       static_cast<int>(cfg.left), static_cast<int>(cfg.goal_top));
+    SDL_RenderDrawLine(renderer, static_cast<int>(cfg.left), static_cast<int>(cfg.goal_bottom),
+                       static_cast<int>(cfg.left), static_cast<int>(cfg.bottom));
+    SDL_RenderDrawLine(renderer, static_cast<int>(cfg.right), static_cast<int>(cfg.top),
+                       static_cast<int>(cfg.right), static_cast<int>(cfg.goal_top));
+    SDL_RenderDrawLine(renderer, static_cast<int>(cfg.right), static_cast<int>(cfg.goal_bottom),
+                       static_cast<int>(cfg.right), static_cast<int>(cfg.bottom));
+
+    // Subtle ambient electric arcs along the cage walls
+    SDL_SetRenderDrawColor(renderer, 125, 211, 252, 180);
+    draw_electric_segment(renderer, cfg.left, cfg.top, cfg.right, cfg.top, 28, 3.0f, ticks_ms);
+    draw_electric_segment(renderer, cfg.left, cfg.bottom, cfg.right, cfg.bottom, 28, 3.0f, ticks_ms + 31);
+    draw_electric_segment(renderer, cfg.left, cfg.top, cfg.left, cfg.goal_top, 8, 3.0f, ticks_ms + 67);
+    draw_electric_segment(renderer, cfg.left, cfg.goal_bottom, cfg.left, cfg.bottom, 8, 3.0f, ticks_ms + 97);
+    draw_electric_segment(renderer, cfg.right, cfg.top, cfg.right, cfg.goal_top, 8, 3.0f, ticks_ms + 131);
+    draw_electric_segment(renderer, cfg.right, cfg.goal_bottom, cfg.right, cfg.bottom, 8, 3.0f, ticks_ms + 163);
+
+    // Intense glowing fence arcs on wall slams
+    for (const auto& spark : sim.wall_sparks()) {
+        if (spark.timer <= 0.0f || spark.side == strikers::WallSide::None) {
+            continue;
+        }
+        const float intensity = std::clamp(spark.timer / cfg.wall_spark_duration, 0.0f, 1.0f);
+        const float span = 65.0f + 45.0f * intensity;
+        float x0 = spark.pos.x;
+        float y0 = spark.pos.y;
+        float x1 = spark.pos.x;
+        float y1 = spark.pos.y;
+
+        if (spark.side == strikers::WallSide::Top || spark.side == strikers::WallSide::Bottom) {
+            x0 = std::max(cfg.left, spark.pos.x - span);
+            x1 = std::min(cfg.right, spark.pos.x + span);
+        } else {
+            y0 = std::max(cfg.top, spark.pos.y - span);
+            y1 = std::min(cfg.bottom, spark.pos.y + span);
+        }
+
+        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+        draw_circle_outline(renderer, spark.pos.x, spark.pos.y, 18.0f * intensity + 6.0f, 16);
+        draw_electric_segment(renderer, x0, y0, x1, y1, 12, 9.0f * intensity + 2.0f, ticks_ms * 3);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        draw_electric_segment(renderer, x0, y0, x1, y1, 10, 5.0f * intensity + 1.0f, ticks_ms * 5 + 19);
+    }
+}
+
+void draw_players(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim, uint32_t ticks_ms) noexcept {
+    const auto& players = sim.players();
+    for (size_t i = 0; i < players.size(); ++i) {
+        const auto& p = players[i];
+        const bool is_active = (i == sim.active_left_index());
+
+        if (is_active) {
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius + 6.0f, 24);
+        }
+
+        if (p.is_stunned()) {
+            const bool flash = ((ticks_ms / 60) % 2) == 0;
+            SDL_SetRenderDrawColor(renderer, flash ? 250 : 125, flash ? 204 : 211, flash ? 21 : 252, 255);
+            draw_filled_circle(renderer, p.pos.x, p.pos.y, p.radius);
+            draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius + 8.0f, 12);
+        } else if (p.team == strikers::Team::Left) {
+            SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+            draw_filled_circle(renderer, p.pos.x, p.pos.y, p.radius);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 244, 63, 94, 255);
+            draw_filled_circle(renderer, p.pos.x, p.pos.y, p.radius);
+        }
+
+        // Goalie inner badge vs outfielder outline
+        if (p.is_goalie()) {
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius - 4.0f, 16);
+        }
+
+        // Facing indicator
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        const float fx = p.pos.x + p.facing.x * (p.radius + 4.0f);
+        const float fy = p.pos.y + p.facing.y * (p.radius + 4.0f);
+        SDL_RenderDrawLine(renderer,
+                           static_cast<int>(std::lround(p.pos.x)),
+                           static_cast<int>(std::lround(p.pos.y)),
+                           static_cast<int>(std::lround(fx)),
+                           static_cast<int>(std::lround(fy)));
+    }
+}
+
+void draw_ball(SDL_Renderer* renderer, const strikers::BallState& ball) noexcept {
+    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+    draw_filled_circle(renderer, ball.pos.x, ball.pos.y, ball.radius);
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
+    draw_circle_outline(renderer, ball.pos.x, ball.pos.y, ball.radius, 16);
+}
+
+void draw_hud(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim) noexcept {
+    const int left_pips = std::min(sim.score_left(), 10);
+    const int right_pips = std::min(sim.score_right(), 10);
+
+    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    for (int i = 0; i < left_pips; ++i) {
+        SDL_Rect pip{590 - i * 18, 20, 12, 18};
+        SDL_RenderFillRect(renderer, &pip);
+    }
+
+    SDL_SetRenderDrawColor(renderer, 244, 63, 94, 255);
+    for (int i = 0; i < right_pips; ++i) {
+        SDL_Rect pip{678 + i * 18, 20, 12, 18};
+        SDL_RenderFillRect(renderer, &pip);
+    }
+}
+
+}  // namespace
 
 int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) return 1;
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+        return 1;
+    }
 
     SDL_Window* window = SDL_CreateWindow(
-        "Strikers Roguelite - Arcade Sports",
+        "Strikers Roguelite - 0 : 0",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         1280, 720, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-    if (!window) { SDL_Quit(); return 1; }
+    if (!window) {
+        SDL_Quit();
+        return 1;
+    }
 
     SDL_Renderer* renderer = SDL_CreateRenderer(
         window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!renderer) { SDL_DestroyWindow(window); SDL_Quit(); return 1; }
+    if (!renderer) {
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
     SDL_RenderSetLogicalSize(renderer, 1280, 720);
 
     SDL_GameController* controller = nullptr;
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
-        if (SDL_IsGameController(i)) { controller = SDL_GameControllerOpen(i); break; }
+        if (SDL_IsGameController(i)) {
+            controller = SDL_GameControllerOpen(i);
+            if (controller) {
+                break;
+            }
+        }
     }
 
-    float px = 320.0f, py = 360.0f;
-    float bx = 640.0f, by = 360.0f, bvx = 220.0f, bvy = 140.0f;
+    strikers::CagePitchSimulation sim{};
+    int last_left_score = -1;
+    int last_right_score = -1;
+    bool prev_switch_pressed = false;
+    bool prev_tackle_pressed = false;
     bool running = true;
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -43,71 +321,109 @@ int main(int argc, char* argv[]) {
     while (running) {
         uint64_t now = SDL_GetPerformanceCounter();
         float dt = static_cast<float>((now - last) / freq);
-        if (dt > 0.05f) dt = 0.05f;
+        if (dt > 0.05f) {
+            dt = 0.05f;
+        }
         last = now;
 
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_QUIT) running = false;
-            if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) running = false;
+            if (e.type == SDL_QUIT) {
+                running = false;
+            } else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) {
+                running = false;
+            } else if (e.type == SDL_CONTROLLERDEVICEADDED && !controller) {
+                if (SDL_IsGameController(e.cdevice.which)) {
+                    controller = SDL_GameControllerOpen(e.cdevice.which);
+                }
+            } else if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
+                SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller);
+                if (joy && SDL_JoystickInstanceID(joy) == e.cdevice.which) {
+                    SDL_GameControllerClose(controller);
+                    controller = nullptr;
+                }
+            }
         }
 
         const uint8_t* keys = SDL_GetKeyboardState(nullptr);
-        float dx = 0.0f, dy = 0.0f;
-        if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) dx -= 1.0f;
-        if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) dx += 1.0f;
-        if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) dy -= 1.0f;
-        if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) dy += 1.0f;
-        bool turbo = keys[SDL_SCANCODE_LSHIFT] != 0;
+        strikers::PlayerInput input{};
+        if (keys[SDL_SCANCODE_A] || keys[SDL_SCANCODE_LEFT]) input.move.x -= 1.0f;
+        if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) input.move.x += 1.0f;
+        if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) input.move.y -= 1.0f;
+        if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) input.move.y += 1.0f;
+        if (keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J]) input.kick = true;
+
+        bool tackle_held = (keys[SDL_SCANCODE_LSHIFT] != 0) || (keys[SDL_SCANCODE_K] != 0);
+        bool switch_held = (keys[SDL_SCANCODE_TAB] != 0) || (keys[SDL_SCANCODE_Q] != 0);
+        bool reset_pressed = (keys[SDL_SCANCODE_R] != 0);
 
         if (controller) {
-            float ax = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX) / 32767.0f;
-            float ay = SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY) / 32767.0f;
-            if (std::fabs(ax) > 0.2f) dx = ax;
-            if (std::fabs(ay) > 0.2f) dy = ay;
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) turbo = true;
+            const float ax = static_cast<float>(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTX)) / 32767.0f;
+            const float ay = static_cast<float>(SDL_GameControllerGetAxis(controller, SDL_CONTROLLER_AXIS_LEFTY)) / 32767.0f;
+            if (std::fabs(ax) > 0.2f) input.move.x = ax;
+            if (std::fabs(ay) > 0.2f) input.move.y = ay;
+
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) input.move.x = -1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) input.move.x = 1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) input.move.y = -1.0f;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) input.move.y = 1.0f;
+
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A) ||
+                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
+                input.kick = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B) ||
+                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) {
+                tackle_held = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y) ||
+                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
+                switch_held = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START)) {
+                reset_pressed = true;
+            }
         }
 
-        float len = std::hypot(dx, dy);
-        if (len > 1.0f) { dx /= len; dy /= len; }
-        float speed = turbo ? 460.0f : 300.0f;
-        px += dx * speed * dt;
-        py += dy * speed * dt;
-        if (px < 80.0f) px = 80.0f; if (px > 1200.0f) px = 1200.0f;
-        if (py < 80.0f) py = 80.0f; if (py > 640.0f) py = 640.0f;
+        input.tackle = tackle_held && !prev_tackle_pressed;
+        prev_tackle_pressed = tackle_held;
 
-        bx += bvx * dt;
-        by += bvy * dt;
-        if (bx < 80.0f || bx > 1200.0f) bvx = -bvx;
-        if (by < 80.0f || by > 640.0f) bvy = -bvy;
+        if (switch_held && !prev_switch_pressed) {
+            sim.set_active_left_index(sim.active_left_index() == 0 ? 1 : 0);
+        }
+        prev_switch_pressed = switch_held;
 
-        if (std::hypot(bx - px, by - py) < 32.0f) {
-            bvx = (bx - px) * 14.0f;
-            bvy = (by - py) * 14.0f;
+        if (reset_pressed) {
+            sim.reset_match();
         }
 
-        SDL_SetRenderDrawColor(renderer, 16, 24, 40, 255);
+        sim.step(dt, input);
+
+        if (sim.score_left() != last_left_score || sim.score_right() != last_right_score) {
+            last_left_score = sim.score_left();
+            last_right_score = sim.score_right();
+            const std::string title = "Strikers Roguelite - " +
+                std::to_string(last_left_score) + " : " + std::to_string(last_right_score);
+            SDL_SetWindowTitle(window, title.c_str());
+        }
+
+        const uint32_t ticks_ms = SDL_GetTicks();
+        SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
         SDL_RenderClear(renderer);
 
-        SDL_Rect field{60, 60, 1160, 600};
-        SDL_SetRenderDrawColor(renderer, 20, 83, 45, 255);
-        SDL_RenderFillRect(renderer, &field);
-        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
-        SDL_RenderDrawRect(renderer, &field);
-        SDL_RenderDrawLine(renderer, 640, 60, 640, 660);
-
-        SDL_Rect playerRect{static_cast<int>(px - 18), static_cast<int>(py - 18), 36, 36};
-        SDL_SetRenderDrawColor(renderer, turbo ? 249 : 56, turbo ? 115 : 189, turbo ? 22 : 248, 255);
-        SDL_RenderFillRect(renderer, &playerRect);
-
-        SDL_Rect ballRect{static_cast<int>(bx - 10), static_cast<int>(by - 10), 20, 20};
-        SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
-        SDL_RenderFillRect(renderer, &ballRect);
+        draw_pitch_markings(renderer, sim.config());
+        draw_goal_boxes(renderer, sim.config());
+        draw_electric_fence(renderer, sim, ticks_ms);
+        draw_players(renderer, sim, ticks_ms);
+        draw_ball(renderer, sim.ball());
+        draw_hud(renderer, sim);
 
         SDL_RenderPresent(renderer);
     }
 
-    if (controller) SDL_GameControllerClose(controller);
+    if (controller) {
+        SDL_GameControllerClose(controller);
+    }
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
