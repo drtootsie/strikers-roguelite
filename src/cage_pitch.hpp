@@ -49,6 +49,16 @@ enum class HyperStrikeType : uint8_t {
     HyperBlitz = 3
 };
 
+enum class RelicType : uint8_t {
+    BumperWalls = 0,
+    MagneticBall = 1,
+    GiantGoalposts = 2,
+    TeleportPass = 3,
+    ChainLightningTackles = 4
+};
+
+static constexpr size_t kRelicCount = 5;
+
 struct CaptainProfile {
     CaptainType type = CaptainType::Striker;
     HyperStrikeType hyper_strike = HyperStrikeType::PlasmaVolley;
@@ -221,6 +231,16 @@ struct PitchConfig {
     float giant_ball_duration = 6.0f;
     float giant_ball_scale = 2.2f;
 
+    // Between-match relic modifiers & optional AI outfielders
+    float bumper_wall_restitution_mult = 1.30f;
+    float magnetic_ball_range = 220.0f;
+    float magnetic_ball_accel = 420.0f;
+    float giant_goal_expand = 36.0f;
+    float chain_lightning_radius = 240.0f;
+    float chain_lightning_stun_mult = 0.85f;
+    bool ai_outfielders_enabled = false;
+    float ai_outfielder_speed_scale = 1.0f;
+
     constexpr float width() const noexcept { return right - left; }
     constexpr float height() const noexcept { return bottom - top; }
     constexpr float center_x() const noexcept { return (left + right) * 0.5f; }
@@ -342,6 +362,8 @@ struct StepResult {
     PowerUpType powerup_collected = PowerUpType::None;
     Team powerup_collector_team = Team::None;
     HyperStrikeType hyper_strike_type = HyperStrikeType::PlasmaVolley;
+    bool teleport_pass_triggered = false;
+    bool chain_lightning_triggered = false;
 };
 
 class CagePitchSimulation {
@@ -399,6 +421,66 @@ public:
     void select_right_captain(CaptainType captain) noexcept {
         right_captain_ = captain;
         apply_captain_to_team(Team::Right, captain);
+    }
+
+    void add_relic(RelicType relic) noexcept {
+        const size_t idx = static_cast<size_t>(relic);
+        if (idx < relics_.size()) {
+            relics_[idx] = true;
+        }
+    }
+
+    void clear_relics() noexcept {
+        relics_.fill(false);
+    }
+
+    bool has_relic(RelicType relic) const noexcept {
+        const size_t idx = static_cast<size_t>(relic);
+        return (idx < relics_.size()) ? relics_[idx] : false;
+    }
+
+    size_t active_relic_count() const noexcept {
+        size_t count = 0;
+        for (bool active : relics_) {
+            if (active) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    void set_ai_outfielders_enabled(bool enabled, float speed_scale = 1.0f) noexcept {
+        config_.ai_outfielders_enabled = enabled;
+        config_.ai_outfielder_speed_scale = std::max(0.4f, speed_scale);
+    }
+
+    float right_goal_top() const noexcept {
+        if (!has_relic(RelicType::GiantGoalposts)) {
+            return config_.goal_top;
+        }
+        return std::max(config_.top + 20.0f, config_.goal_top - config_.giant_goal_expand);
+    }
+
+    float right_goal_bottom() const noexcept {
+        if (!has_relic(RelicType::GiantGoalposts)) {
+            return config_.goal_bottom;
+        }
+        return std::min(config_.bottom - 20.0f, config_.goal_bottom + config_.giant_goal_expand);
+    }
+
+    RectF right_goal_box_effective() const noexcept {
+        const float top = right_goal_top();
+        const float bottom = right_goal_bottom();
+        return {config_.right, top, config_.goal_depth, bottom - top};
+    }
+
+    std::array<Vec2, 4> effective_goalposts() const noexcept {
+        return {{
+            {config_.left, config_.goal_top},
+            {config_.left, config_.goal_bottom},
+            {config_.right, right_goal_top()},
+            {config_.right, right_goal_bottom()},
+        }};
     }
 
     bool spawn_powerup_crate(PowerUpType type, Vec2 pos) noexcept {
@@ -521,6 +603,18 @@ public:
             shockwave_fx_timer_ = std::max(0.0f, shockwave_fx_timer_ - dt);
         }
 
+        // Magnetic Ball relic: gently pull loose ball toward active Left player
+        if (has_relic(RelicType::MagneticBall) && !ball_.is_mega_strike) {
+            const PlayerState& active = players_[active_left_index_];
+            if (!active.is_stunned()) {
+                const Vec2 to_player = active.pos - ball_.pos;
+                const float dist = length(to_player);
+                if (dist > 1e-3f && dist <= config_.magnetic_ball_range) {
+                    ball_.vel += (to_player * (1.0f / dist)) * (config_.magnetic_ball_accel * dt);
+                }
+            }
+        }
+
         // Apply Magnus curve spin if active
         if (std::fabs(ball_.curve_spin) > 1e-4f && length(ball_.vel) > 40.0f) {
             const Vec2 perp{-ball_.vel.y, ball_.vel.x};
@@ -554,17 +648,20 @@ public:
             ball_.vel *= damp;
         }
 
+        const float wall_restitution = config_.wall_restitution *
+            (has_relic(RelicType::BumperWalls) ? config_.bumper_wall_restitution_mult : 1.0f);
+
         // Top and bottom electrified cage walls
         if (ball_.pos.y - ball_.radius < config_.top) {
             ball_.pos.y = config_.top + ball_.radius;
             if (ball_.vel.y < 0.0f) {
-                ball_.vel.y = -ball_.vel.y * config_.wall_restitution;
+                ball_.vel.y = -ball_.vel.y * wall_restitution;
             }
             result.hit_wall = true;
         } else if (ball_.pos.y + ball_.radius > config_.bottom) {
             ball_.pos.y = config_.bottom - ball_.radius;
             if (ball_.vel.y > 0.0f) {
-                ball_.vel.y = -ball_.vel.y * config_.wall_restitution;
+                ball_.vel.y = -ball_.vel.y * wall_restitution;
             }
             result.hit_wall = true;
         }
@@ -572,7 +669,7 @@ public:
         // Goalpost circle-circle deflections
         const float min_post_dist = ball_.radius + config_.post_radius;
         const float min_post_dist_sq = min_post_dist * min_post_dist;
-        for (const Vec2& post : config_.goalposts()) {
+        for (const Vec2& post : effective_goalposts()) {
             const Vec2 delta = ball_.pos - post;
             const float dist_sq = dot(delta, delta);
             if (dist_sq < min_post_dist_sq) {
@@ -594,35 +691,37 @@ public:
         }
 
         // Left & right walls (solid outside the goal mouth) and goal-line detection
+        const float side_goal_top = (ball_.pos.x <= config_.center_x()) ? config_.goal_top : right_goal_top();
+        const float side_goal_bottom = (ball_.pos.x <= config_.center_x()) ? config_.goal_bottom : right_goal_bottom();
         const bool in_goal_mouth_y =
-            (ball_.pos.y >= config_.goal_top) && (ball_.pos.y <= config_.goal_bottom);
+            (ball_.pos.y >= side_goal_top) && (ball_.pos.y <= side_goal_bottom);
 
         if (!in_goal_mouth_y) {
             if (ball_.pos.x - ball_.radius < config_.left) {
                 ball_.pos.x = config_.left + ball_.radius;
                 if (ball_.vel.x < 0.0f) {
-                    ball_.vel.x = -ball_.vel.x * config_.wall_restitution;
+                    ball_.vel.x = -ball_.vel.x * wall_restitution;
                 }
                 result.hit_wall = true;
             } else if (ball_.pos.x + ball_.radius > config_.right) {
                 ball_.pos.x = config_.right - ball_.radius;
                 if (ball_.vel.x > 0.0f) {
-                    ball_.vel.x = -ball_.vel.x * config_.wall_restitution;
+                    ball_.vel.x = -ball_.vel.x * wall_restitution;
                 }
                 result.hit_wall = true;
             }
         } else {
             // Keep ball inside goal box side/back nets if it enters the mouth
             if (ball_.pos.x < config_.left || ball_.pos.x > config_.right) {
-                if (ball_.pos.y - ball_.radius < config_.goal_top) {
-                    ball_.pos.y = config_.goal_top + ball_.radius;
+                if (ball_.pos.y - ball_.radius < side_goal_top) {
+                    ball_.pos.y = side_goal_top + ball_.radius;
                     if (ball_.vel.y < 0.0f) {
-                        ball_.vel.y = -ball_.vel.y * config_.wall_restitution;
+                        ball_.vel.y = -ball_.vel.y * wall_restitution;
                     }
-                } else if (ball_.pos.y + ball_.radius > config_.goal_bottom) {
-                    ball_.pos.y = config_.goal_bottom - ball_.radius;
+                } else if (ball_.pos.y + ball_.radius > side_goal_bottom) {
+                    ball_.pos.y = side_goal_bottom - ball_.radius;
                     if (ball_.vel.y > 0.0f) {
-                        ball_.vel.y = -ball_.vel.y * config_.wall_restitution;
+                        ball_.vel.y = -ball_.vel.y * wall_restitution;
                     }
                 }
             }
@@ -720,12 +819,25 @@ private:
             }
 
             const CaptainProfile profile = player_profile(active);
-            ball_.vel = dir * (config_.pass_speed * profile.pass_speed_mult);
+            if (has_relic(RelicType::TeleportPass)) {
+                Vec2 recv_dir = teammate.facing;
+                const float rlen = length(recv_dir);
+                if (rlen > 1e-4f) {
+                    recv_dir *= (1.0f / rlen);
+                } else {
+                    recv_dir = {1.0f, 0.0f};
+                }
+                ball_.pos = teammate.pos + recv_dir * (teammate.radius + ball_.radius + 4.0f);
+                ball_.vel = recv_dir * (config_.pass_speed * 0.65f * profile.pass_speed_mult);
+                result.teleport_pass_triggered = true;
+            } else {
+                ball_.vel = dir * (config_.pass_speed * profile.pass_speed_mult);
+                ball_.pos = active.pos + dir * (active.radius + ball_.radius + 2.0f);
+            }
             ball_.z = 0.0f;
             ball_.vz = 0.0f;
             ball_.curve_spin = 0.0f;
             ball_.is_mega_strike = false;
-            ball_.pos = active.pos + dir * (active.radius + ball_.radius + 2.0f);
             active.facing = dir;
             active.shot_charge = 0.0f;
             active.mega_charge = 0.0f;
@@ -754,8 +866,10 @@ private:
         const float crease_x = is_left
             ? (config_.left + config_.goalie_crease_offset)
             : (config_.right - config_.goalie_crease_offset);
-        const float min_y = config_.goal_top + goalie.radius;
-        const float max_y = config_.goal_bottom - goalie.radius;
+        const float g_top = is_left ? config_.goal_top : right_goal_top();
+        const float g_bottom = is_left ? config_.goal_bottom : right_goal_bottom();
+        const float min_y = g_top + goalie.radius;
+        const float max_y = g_bottom - goalie.radius;
         const float target_y = std::clamp(ball_.pos.y, min_y, max_y);
 
         const Vec2 to_ball = ball_.pos - goalie.pos;
@@ -881,6 +995,36 @@ private:
             } else if (p.is_goalie()) {
                 update_goalie_ai(p);
                 actively_driven = true;
+            } else if (config_.ai_outfielders_enabled && p.team == Team::Right) {
+                const CaptainProfile ai_prof = player_profile(p);
+                const float freeze_mult = p.is_frozen() ? config_.freeze_speed_multiplier : 1.0f;
+                const float ai_speed = config_.player_speed * ai_prof.speed_mult * config_.ai_outfielder_speed_scale * freeze_mult;
+                const Vec2 target = (i == 3)
+                    ? ball_.pos
+                    : Vec2{std::clamp(ball_.pos.x + 110.0f, config_.center_x() - 40.0f, config_.right - 90.0f),
+                           config_.center_y() + (ball_.pos.y > config_.center_y() ? -95.0f : 95.0f)};
+                const Vec2 delta = target - p.pos;
+                const float dist = length(delta);
+                if (dist > 4.0f) {
+                    const Vec2 dir = delta * (1.0f / dist);
+                    p.vel = dir * ai_speed;
+                    p.facing = dir;
+                    actively_driven = true;
+                }
+                const float kick_dist = p.radius + ball_.radius + config_.kick_reach * 0.75f;
+                if (length(ball_.pos - p.pos) <= kick_dist && ball_.z <= config_.lob_clearance_height) {
+                    Vec2 goal_dir = Vec2{config_.left, config_.center_y()} - ball_.pos;
+                    const float glen = length(goal_dir);
+                    if (glen > 1e-4f) {
+                        goal_dir *= (1.0f / glen);
+                    } else {
+                        goal_dir = {-1.0f, 0.0f};
+                    }
+                    ball_.vel = goal_dir * (config_.player_kick_speed * ai_prof.shot_power_mult * config_.ai_outfielder_speed_scale);
+                    ball_.z = 0.0f;
+                    ball_.vz = 0.0f;
+                    ball_.is_mega_strike = false;
+                }
             } else {
                 p.is_using_turbo = false;
                 p.shot_charge = 0.0f;
@@ -965,12 +1109,18 @@ private:
                             b.vel = normal * (config_.tackle_knockback_speed * prof_a.tackle_power_mult);
                             b.stun_timer = std::max(b.stun_timer, config_.tackle_stun_duration * prof_a.tackle_power_mult);
                             result.tackle_hit = true;
+                            if (a.team == Team::Left && has_relic(RelicType::ChainLightningTackles)) {
+                                trigger_chain_lightning(j, b.team, prof_a.tackle_power_mult, result);
+                            }
                         }
                         if (b.is_tackling() && !a.is_stunned()) {
                             const CaptainProfile prof_b = player_profile(b);
                             a.vel = normal * (-config_.tackle_knockback_speed * prof_b.tackle_power_mult);
                             a.stun_timer = std::max(a.stun_timer, config_.tackle_stun_duration * prof_b.tackle_power_mult);
                             result.tackle_hit = true;
+                            if (b.team == Team::Left && has_relic(RelicType::ChainLightningTackles)) {
+                                trigger_chain_lightning(i, a.team, prof_b.tackle_power_mult, result);
+                            }
                         }
                     }
                 }
@@ -1178,30 +1328,35 @@ private:
 
             mb.pos += mb.vel * dt;
 
+            const float wall_restitution = config_.wall_restitution *
+                (has_relic(RelicType::BumperWalls) ? config_.bumper_wall_restitution_mult : 1.0f);
+
             if (mb.pos.y - mb.radius < config_.top) {
                 mb.pos.y = config_.top + mb.radius;
                 if (mb.vel.y < 0.0f) {
-                    mb.vel.y = -mb.vel.y * config_.wall_restitution;
+                    mb.vel.y = -mb.vel.y * wall_restitution;
                 }
             } else if (mb.pos.y + mb.radius > config_.bottom) {
                 mb.pos.y = config_.bottom - mb.radius;
                 if (mb.vel.y > 0.0f) {
-                    mb.vel.y = -mb.vel.y * config_.wall_restitution;
+                    mb.vel.y = -mb.vel.y * wall_restitution;
                 }
             }
 
+            const float side_goal_top = (mb.pos.x <= config_.center_x()) ? config_.goal_top : right_goal_top();
+            const float side_goal_bottom = (mb.pos.x <= config_.center_x()) ? config_.goal_bottom : right_goal_bottom();
             const bool in_goal_mouth_y =
-                (mb.pos.y >= config_.goal_top) && (mb.pos.y <= config_.goal_bottom);
+                (mb.pos.y >= side_goal_top) && (mb.pos.y <= side_goal_bottom);
             if (!in_goal_mouth_y) {
                 if (mb.pos.x - mb.radius < config_.left) {
                     mb.pos.x = config_.left + mb.radius;
                     if (mb.vel.x < 0.0f) {
-                        mb.vel.x = -mb.vel.x * config_.wall_restitution;
+                        mb.vel.x = -mb.vel.x * wall_restitution;
                     }
                 } else if (mb.pos.x + mb.radius > config_.right) {
                     mb.pos.x = config_.right - mb.radius;
                     if (mb.vel.x > 0.0f) {
-                        mb.vel.x = -mb.vel.x * config_.wall_restitution;
+                        mb.vel.x = -mb.vel.x * wall_restitution;
                     }
                 }
             } else {
@@ -1355,6 +1510,28 @@ private:
         }
     }
 
+    void trigger_chain_lightning(size_t primary_victim_idx, Team victim_team,
+                                 float tackle_power_mult, StepResult& result) noexcept {
+        const Vec2 origin = players_[primary_victim_idx].pos;
+        const float r_sq = config_.chain_lightning_radius * config_.chain_lightning_radius;
+        for (size_t k = 0; k < players_.size(); ++k) {
+            if (k == primary_victim_idx || players_[k].team != victim_team || players_[k].is_stunned()) {
+                continue;
+            }
+            const Vec2 d = players_[k].pos - origin;
+            const float d_sq = dot(d, d);
+            if (d_sq <= r_sq) {
+                const float dist = std::sqrt(d_sq);
+                const Vec2 dir = (dist > 1e-4f) ? (d * (1.0f / dist)) : Vec2{1.0f, 0.0f};
+                players_[k].vel = dir * (config_.tackle_knockback_speed * 0.75f * tackle_power_mult);
+                players_[k].stun_timer = std::max(
+                    players_[k].stun_timer,
+                    config_.tackle_stun_duration * config_.chain_lightning_stun_mult * tackle_power_mult);
+                result.chain_lightning_triggered = true;
+            }
+        }
+    }
+
     PitchConfig config_{};
     BallState ball_{};
     std::array<MegaBall, kMaxMegaBalls> mega_balls_{};
@@ -1373,6 +1550,7 @@ private:
     Vec2 shockwave_fx_origin_{0.0f, 0.0f};
     CaptainType left_captain_ = CaptainType::Striker;
     CaptainType right_captain_ = CaptainType::Enforcer;
+    std::array<bool, kRelicCount> relics_{};
 };
 
 }  // namespace strikers

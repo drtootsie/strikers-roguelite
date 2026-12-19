@@ -15,6 +15,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #endif
 
 #include "cage_pitch.hpp"
+#include "tournament.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -87,9 +88,10 @@ void draw_pitch_markings(SDL_Renderer* renderer, const strikers::PitchConfig& cf
     SDL_RenderDrawRect(renderer, &right_crease);
 }
 
-void draw_goal_boxes(SDL_Renderer* renderer, const strikers::PitchConfig& cfg) noexcept {
+void draw_goal_boxes(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim) noexcept {
+    const auto& cfg = sim.config();
     const SDL_Rect left_box = to_sdl_rect(cfg.left_goal_box());
-    const SDL_Rect right_box = to_sdl_rect(cfg.right_goal_box());
+    const SDL_Rect right_box = to_sdl_rect(sim.right_goal_box_effective());
 
     auto render_box = [&](const SDL_Rect& box, Uint8 r, Uint8 g, Uint8 b) {
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
@@ -112,7 +114,7 @@ void draw_goal_boxes(SDL_Renderer* renderer, const strikers::PitchConfig& cfg) n
     render_box(right_box, 244, 63, 94);
 
     // Goalposts
-    for (const auto& post : cfg.goalposts()) {
+    for (const auto& post : sim.effective_goalposts()) {
         SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
         draw_filled_circle(renderer, post.x, post.y, cfg.post_radius);
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
@@ -487,7 +489,69 @@ void draw_captain_draft_overlay(SDL_Renderer* renderer, strikers::CaptainType se
     }
 }
 
-void draw_hud(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim) noexcept {
+void draw_relic_draft_overlay(SDL_Renderer* renderer,
+                              const strikers::TournamentRun& tournament,
+                              size_t selected_idx) noexcept {
+    SDL_SetRenderDrawColor(renderer, 10, 15, 30, 230);
+    SDL_Rect backdrop{190, 140, 900, 440};
+    SDL_RenderFillRect(renderer, &backdrop);
+    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+    SDL_RenderDrawRect(renderer, &backdrop);
+
+    const auto& offer = tournament.relic_offer();
+    for (size_t i = 0; i < offer.size(); ++i) {
+        const strikers::RelicType relic = offer[i];
+        const bool is_sel = (i == selected_idx);
+        const int card_x = 240 + static_cast<int>(i) * 280;
+        const int card_y = 200;
+        const int card_w = 240;
+        const int card_h = 320;
+
+        SDL_Rect card{card_x, card_y, card_w, card_h};
+        SDL_SetRenderDrawColor(renderer, is_sel ? 30 : 15, is_sel ? 41 : 23, is_sel ? 59 : 42, 255);
+        SDL_RenderFillRect(renderer, &card);
+        SDL_SetRenderDrawColor(renderer, is_sel ? 250 : 71, is_sel ? 204 : 85, is_sel ? 21 : 105, 255);
+        SDL_RenderDrawRect(renderer, &card);
+
+        const float cx = static_cast<float>(card_x + card_w / 2);
+        const float cy = static_cast<float>(card_y + 110);
+        switch (relic) {
+            case strikers::RelicType::BumperWalls:
+                SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+                break;
+            case strikers::RelicType::MagneticBall:
+                SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+                break;
+            case strikers::RelicType::GiantGoalposts:
+                SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+                break;
+            case strikers::RelicType::TeleportPass:
+                SDL_SetRenderDrawColor(renderer, 192, 132, 252, 255);
+                break;
+            case strikers::RelicType::ChainLightningTackles:
+                SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+                break;
+        }
+        draw_filled_circle(renderer, cx, cy, 42.0f);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        draw_circle_outline(renderer, cx, cy, is_sel ? 50.0f : 42.0f, 24);
+    }
+}
+
+void draw_end_run_overlay(SDL_Renderer* renderer, bool champion) noexcept {
+    SDL_SetRenderDrawColor(renderer, 10, 15, 30, 230);
+    SDL_Rect backdrop{340, 210, 600, 300};
+    SDL_RenderFillRect(renderer, &backdrop);
+    SDL_SetRenderDrawColor(renderer, champion ? 250 : 244, champion ? 204 : 63, champion ? 21 : 94, 255);
+    SDL_RenderDrawRect(renderer, &backdrop);
+    draw_filled_circle(renderer, 640.0f, 360.0f, 64.0f);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    draw_circle_outline(renderer, 640.0f, 360.0f, 76.0f, 32);
+}
+
+void draw_hud(SDL_Renderer* renderer,
+              const strikers::CagePitchSimulation& sim,
+              const strikers::TournamentRun& tournament) noexcept {
     const int left_pips = std::min(sim.score_left(), 10);
     const int right_pips = std::min(sim.score_right(), 10);
 
@@ -513,6 +577,23 @@ void draw_hud(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim) 
     SDL_SetRenderDrawColor(renderer, active.is_using_turbo ? 250 : 34, active.is_using_turbo ? 204 : 211, active.is_using_turbo ? 21 : 238, 255);
     SDL_Rect fill{62, 26, static_cast<int>(std::lround(stamina_w * std::clamp(active.turbo_stamina, 0.0f, 1.0f))), stamina_h};
     SDL_RenderFillRect(renderer, &fill);
+
+    // 4-Round Tournament Bracket pips (top-right)
+    for (size_t r = 0; r < strikers::TournamentRun::kTotalRounds; ++r) {
+        const int px = 1090 + static_cast<int>(r) * 32;
+        const int py = 22;
+        SDL_Rect pip{px, py, 22, 14};
+        if (r < tournament.current_round() || tournament.phase() == strikers::TournamentPhase::Champion) {
+            SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+            SDL_RenderFillRect(renderer, &pip);
+        } else if (r == tournament.current_round()) {
+            SDL_SetRenderDrawColor(renderer, (r == 3) ? 244 : 250, (r == 3) ? 63 : 204, (r == 3) ? 94 : 21, 255);
+            SDL_RenderFillRect(renderer, &pip);
+        } else {
+            SDL_SetRenderDrawColor(renderer, 51, 65, 85, 255);
+            SDL_RenderDrawRect(renderer, &pip);
+        }
+    }
 }
 
 }  // namespace
@@ -553,13 +634,16 @@ int main(int argc, char* argv[]) {
     }
 
     strikers::CagePitchSimulation sim{};
+    strikers::TournamentRun tournament{};
     bool in_draft_screen = true;
     int draft_index = 0;
+    size_t relic_draft_index = 0;
     bool prev_nav_left = false;
     bool prev_nav_right = false;
     bool prev_draft_toggle = false;
     int last_left_score = -1;
     int last_right_score = -1;
+    strikers::TournamentPhase last_phase = strikers::TournamentPhase::CaptainDraft;
     bool prev_pass_pressed = false;
     bool prev_tackle_pressed = false;
     bool prev_lob_pressed = false;
@@ -679,23 +763,62 @@ int main(int argc, char* argv[]) {
                 last_left_score = -1;
             }
             if (input.pass_or_switch) {
-                sim.reset_match();
+                tournament.start_new_run(chosen, SDL_GetTicks());
+                tournament.configure_match(sim, true);
+                relic_draft_index = 0;
                 in_draft_screen = false;
+                last_left_score = -1;
+            }
+        } else if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
+            if (nav_left_edge) {
+                relic_draft_index = (relic_draft_index + strikers::TournamentRun::kDraftOfferCount - 1) % strikers::TournamentRun::kDraftOfferCount;
+            }
+            if (nav_right_edge) {
+                relic_draft_index = (relic_draft_index + 1) % strikers::TournamentRun::kDraftOfferCount;
+            }
+            if (input.pass_or_switch) {
+                tournament.pick_relic(relic_draft_index);
+                tournament.configure_match(sim, true);
+                relic_draft_index = 0;
+                last_left_score = -1;
+            }
+        } else if (tournament.phase() == strikers::TournamentPhase::Champion ||
+                   tournament.phase() == strikers::TournamentPhase::Eliminated) {
+            if (input.pass_or_switch || reset_pressed) {
+                in_draft_screen = true;
+                last_left_score = -1;
             }
         } else {
             if (reset_pressed) {
-                sim.reset_match();
+                tournament.configure_match(sim, true);
             }
             sim.step(dt, input);
+            const auto& opp = tournament.current_opponent();
+            if (sim.score_left() >= opp.goals_to_win || sim.score_right() >= opp.goals_to_win) {
+                tournament.record_match_result(sim.score_left(), sim.score_right());
+                relic_draft_index = 0;
+                last_left_score = -1;
+            }
         }
 
-        if (sim.score_left() != last_left_score || sim.score_right() != last_right_score) {
+        if (sim.score_left() != last_left_score || sim.score_right() != last_right_score ||
+            tournament.phase() != last_phase) {
             last_left_score = sim.score_left();
             last_right_score = sim.score_right();
+            last_phase = tournament.phase();
             const auto prof = strikers::get_captain_profile(sim.left_captain());
-            const std::string title = std::string("Strikers Roguelite [") + prof.name +
-                " - " + prof.hyper_name + "] - " +
-                std::to_string(last_left_score) + " : " + std::to_string(last_right_score);
+            const auto& opp = tournament.current_opponent();
+            std::string title = std::string("Strikers Roguelite [") + prof.name + "] | " +
+                opp.round_label + " vs " + opp.squad_name + " (" +
+                std::to_string(last_left_score) + " : " + std::to_string(last_right_score) + ")";
+            if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
+                const auto relic_prof = strikers::get_relic_profile(tournament.relic_offer()[relic_draft_index]);
+                title = std::string("Relic Draft (1-of-3): ") + relic_prof.name + " - " + relic_prof.effect_summary;
+            } else if (tournament.phase() == strikers::TournamentPhase::Champion) {
+                title = "Strikers Roguelite - TOURNAMENT CHAMPION! (Defeated Iron Strikers)";
+            } else if (tournament.phase() == strikers::TournamentPhase::Eliminated) {
+                title = "Strikers Roguelite - KNOCKED OUT! Press A/Start for New Run";
+            }
             SDL_SetWindowTitle(window, title.c_str());
         }
 
@@ -704,14 +827,20 @@ int main(int argc, char* argv[]) {
         SDL_RenderClear(renderer);
 
         draw_pitch_markings(renderer, sim.config());
-        draw_goal_boxes(renderer, sim.config());
+        draw_goal_boxes(renderer, sim);
         draw_electric_fence(renderer, sim, ticks_ms);
         draw_powerup_crates(renderer, sim);
         draw_players(renderer, sim, ticks_ms);
         draw_ball(renderer, sim, ticks_ms);
-        draw_hud(renderer, sim);
+        draw_hud(renderer, sim, tournament);
         if (in_draft_screen) {
             draw_captain_draft_overlay(renderer, sim.left_captain());
+        } else if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
+            draw_relic_draft_overlay(renderer, tournament, relic_draft_index);
+        } else if (tournament.phase() == strikers::TournamentPhase::Champion) {
+            draw_end_run_overlay(renderer, true);
+        } else if (tournament.phase() == strikers::TournamentPhase::Eliminated) {
+            draw_end_run_overlay(renderer, false);
         }
 
         SDL_RenderPresent(renderer);
