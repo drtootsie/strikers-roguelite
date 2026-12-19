@@ -256,9 +256,9 @@ void draw_players(SDL_Renderer* renderer, const strikers::CagePitchSimulation& s
                            static_cast<int>(std::lround(fx)),
                            static_cast<int>(std::lround(fy)));
 
-        // Shot charge meter above active player
+        // Shot charge & Mega-Strike skill meter above active player
         if (p.shot_charge > 0.01f) {
-            const int bar_w = 34;
+            const int bar_w = 36;
             const int bar_h = 5;
             const int bx = static_cast<int>(std::lround(p.pos.x)) - bar_w / 2;
             const int by = static_cast<int>(std::lround(p.pos.y - p.radius)) - 14;
@@ -269,11 +269,66 @@ void draw_players(SDL_Renderer* renderer, const strikers::CagePitchSimulation& s
             SDL_SetRenderDrawColor(renderer, max_charge ? 249 : 250, max_charge ? 115 : 204, max_charge ? 22 : 21, 255);
             SDL_Rect fill{bx, by, static_cast<int>(std::lround(bar_w * std::clamp(p.shot_charge, 0.0f, 1.0f))), bar_h};
             SDL_RenderFillRect(renderer, &fill);
+
+            if (p.mega_charge > 0.01f) {
+                const auto& cfg = sim.config();
+                const bool in_sweet_spot =
+                    (p.mega_charge >= cfg.skill_sweet_spot_min && p.mega_charge <= cfg.skill_sweet_spot_max);
+                const bool mega_ready = (p.mega_charge >= cfg.mega_strike_threshold);
+                const float pulse = 2.0f * std::sin(static_cast<float>(ticks_ms) * 0.025f);
+                if (in_sweet_spot) {
+                    SDL_SetRenderDrawColor(renderer, 34, 211, 238, 255);
+                } else if (mega_ready) {
+                    SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+                } else {
+                    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 220);
+                }
+                draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius + 12.0f + pulse, 20);
+
+                // Mega-Strike skill bar with highlighted sweet spot
+                const int mby = by - 8;
+                SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
+                SDL_Rect mbg{bx - 1, mby - 1, bar_w + 2, bar_h + 2};
+                SDL_RenderFillRect(renderer, &mbg);
+
+                const int sweet_x0 = bx + static_cast<int>(std::lround(bar_w * cfg.skill_sweet_spot_min));
+                const int sweet_x1 = bx + static_cast<int>(std::lround(bar_w * cfg.skill_sweet_spot_max));
+                SDL_SetRenderDrawColor(renderer, 34, 211, 238, 160);
+                SDL_Rect sweet_zone{sweet_x0, mby, std::max(2, sweet_x1 - sweet_x0), bar_h};
+                SDL_RenderFillRect(renderer, &sweet_zone);
+
+                SDL_SetRenderDrawColor(renderer, in_sweet_spot ? 255 : 249, in_sweet_spot ? 255 : 115, in_sweet_spot ? 255 : 22, 255);
+                SDL_Rect mfill{bx, mby, static_cast<int>(std::lround(bar_w * std::clamp(p.mega_charge, 0.0f, 1.0f))), bar_h};
+                SDL_RenderFillRect(renderer, &mfill);
+            }
         }
     }
 }
 
-void draw_ball(SDL_Renderer* renderer, const strikers::BallState& ball) noexcept {
+void draw_ball(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim, uint32_t ticks_ms) noexcept {
+    const auto& ball = sim.ball();
+
+    // Render active multi-ball Mega-Strike projectiles
+    for (const auto& mb : sim.mega_balls()) {
+        if (!mb.active) {
+            continue;
+        }
+        const float speed = strikers::length(mb.vel);
+        if (speed > 1e-3f) {
+            const strikers::Vec2 tail = mb.pos - mb.vel * (26.0f / speed);
+            SDL_SetRenderDrawColor(renderer, 249, 115, 22, 220);
+            SDL_RenderDrawLine(renderer,
+                               static_cast<int>(std::lround(mb.pos.x)),
+                               static_cast<int>(std::lround(mb.pos.y)),
+                               static_cast<int>(std::lround(tail.x)),
+                               static_cast<int>(std::lround(tail.y)));
+        }
+        SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+        draw_filled_circle(renderer, mb.pos.x, mb.pos.y, mb.radius);
+        SDL_SetRenderDrawColor(renderer, 34, 211, 238, 255);
+        draw_circle_outline(renderer, mb.pos.x, mb.pos.y, mb.radius + 3.0f, 14);
+    }
+
     // Ground shadow for 2.5D lob depth
     SDL_SetRenderDrawColor(renderer, 8, 28, 18, 180);
     const float shadow_r = std::max(4.0f, ball.radius * (1.0f - std::min(ball.z, 120.0f) * 0.003f));
@@ -281,7 +336,24 @@ void draw_ball(SDL_Renderer* renderer, const strikers::BallState& ball) noexcept
 
     const float draw_y = ball.pos.y - ball.z;
     const float draw_r = ball.radius * (1.0f + std::min(ball.z, 120.0f) * 0.004f);
-    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+
+    if (ball.is_mega_strike) {
+        const float speed = strikers::length(ball.vel);
+        if (speed > 1e-3f) {
+            const strikers::Vec2 tail = ball.pos - ball.vel * (34.0f / speed);
+            SDL_SetRenderDrawColor(renderer, 34, 211, 238, 230);
+            SDL_RenderDrawLine(renderer,
+                               static_cast<int>(std::lround(ball.pos.x)),
+                               static_cast<int>(std::lround(draw_y)),
+                               static_cast<int>(std::lround(tail.x)),
+                               static_cast<int>(std::lround(tail.y - ball.z)));
+        }
+        const float aura = 4.0f + 2.0f * std::sin(static_cast<float>(ticks_ms) * 0.04f);
+        SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+        draw_circle_outline(renderer, ball.pos.x, draw_y, draw_r + aura, 18);
+    }
+
+    SDL_SetRenderDrawColor(renderer, ball.is_mega_strike ? 255 : 250, ball.is_mega_strike ? 165 : 204, ball.is_mega_strike ? 0 : 21, 255);
     draw_filled_circle(renderer, ball.pos.x, draw_y, draw_r);
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
     draw_circle_outline(renderer, ball.pos.x, draw_y, draw_r, 16);
@@ -465,7 +537,7 @@ int main(int argc, char* argv[]) {
         draw_goal_boxes(renderer, sim.config());
         draw_electric_fence(renderer, sim, ticks_ms);
         draw_players(renderer, sim, ticks_ms);
-        draw_ball(renderer, sim.ball());
+        draw_ball(renderer, sim, ticks_ms);
         draw_hud(renderer, sim);
 
         SDL_RenderPresent(renderer);

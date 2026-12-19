@@ -343,6 +343,137 @@ void test_turbo_stamina_drain_and_regen() {
     assert(sim.player(0).turbo_stamina > drained_stamina);
 }
 
+void test_charged_mega_strike_multiball_and_goalie_knockback() {
+    strikers::CagePitchSimulation sim{};
+    const auto& cfg = sim.config();
+
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {cfg.right - 220.0f, cfg.center_y()};
+    p0.facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {p0.pos.x + p0.radius + cfg.ball_radius + 4.0f, cfg.center_y()};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    // Place right goalie directly in front of the shot
+    auto& goalie = sim.player_mut(5);
+    goalie.pos = {cfg.right - cfg.goalie_crease_offset, cfg.center_y()};
+    goalie.vel = {0.0f, 0.0f};
+
+    // Hold charge_shot past shot_charge_time into mega_charge (>= threshold, < sweet spot)
+    strikers::PlayerInput hold_x{};
+    hold_x.charge_shot = true;
+    const float target_time = cfg.shot_charge_time + cfg.mega_charge_time * (cfg.mega_strike_threshold + 0.10f);
+    const int frames = static_cast<int>(std::ceil(target_time * 60.0f));
+    for (int i = 0; i < frames; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    assert(sim.player(0).shot_charge >= 0.99f);
+    assert(sim.player(0).mega_charge >= cfg.mega_strike_threshold);
+    assert(sim.player(0).mega_charge < cfg.skill_sweet_spot_min);
+
+    strikers::PlayerInput release_x{};
+    release_x.charge_shot = false;
+    const auto mega_res = sim.step(1.0f / 60.0f, release_x);
+    assert(mega_res.shot_fired);
+    assert(mega_res.charged_shot);
+    assert(mega_res.mega_strike_fired);
+    assert(!mega_res.perfect_skill_shot);
+    assert(sim.ball().is_mega_strike);
+    assert(sim.active_mega_ball_count() == 2);
+    assert(sim.ball().vel.x >= cfg.mega_strike_speed - 5.0f);
+    assert(std::abs(sim.player(0).mega_charge) < 1e-5f);
+
+    bool knocked_back = false;
+    for (int i = 0; i < 20; ++i) {
+        const auto step_res = sim.step(1.0f / 60.0f);
+        if (step_res.goalie_knocked_back) {
+            knocked_back = true;
+            break;
+        }
+    }
+    assert(knocked_back);
+    assert(sim.player(5).is_stunned());
+    assert(sim.player(5).vel.x > 200.0f);
+}
+
+void test_perfect_skill_shot_timing_and_curve() {
+    strikers::CagePitchSimulation sim{};
+    const auto& cfg = sim.config();
+
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {480.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {p0.pos.x + p0.radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    // Charge into the precision sweet spot [skill_sweet_spot_min, skill_sweet_spot_max]
+    strikers::PlayerInput hold_x{};
+    hold_x.charge_shot = true;
+    const float sweet_mid = (cfg.skill_sweet_spot_min + cfg.skill_sweet_spot_max) * 0.5f;
+    const float target_time = cfg.shot_charge_time + cfg.mega_charge_time * sweet_mid;
+    const int frames = static_cast<int>(std::ceil(target_time * 60.0f));
+    for (int i = 0; i < frames; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    assert(sim.player(0).mega_charge >= cfg.skill_sweet_spot_min);
+    assert(sim.player(0).mega_charge <= cfg.skill_sweet_spot_max);
+
+    // Release while holding downward perpendicular stick for curve spin
+    strikers::PlayerInput release_curve{};
+    release_curve.charge_shot = false;
+    release_curve.move = {0.0f, 1.0f};
+    const auto res = sim.step(1.0f / 60.0f, release_curve);
+    assert(res.mega_strike_fired);
+    assert(res.perfect_skill_shot);
+    assert(sim.active_mega_ball_count() == 3);
+    assert(sim.ball().vel.x > cfg.mega_strike_speed + 20.0f);
+    assert(std::fabs(sim.ball().curve_spin) > 0.5f);
+
+    for (int i = 0; i < 6; ++i) {
+        sim.step(1.0f / 60.0f);
+    }
+    assert(sim.ball().vel.y > 10.0f);
+}
+
+void test_mega_ball_scores_and_resets_on_kickoff() {
+    strikers::CagePitchSimulation sim{};
+    const auto& cfg = sim.config();
+
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {cfg.right - 160.0f, cfg.center_y()};
+    p0.facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {p0.pos.x + p0.radius + cfg.ball_radius + 4.0f, cfg.center_y()};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    // Move goalie away so the mega-strike volley scores cleanly
+    sim.player_mut(5).pos = {cfg.right - cfg.goalie_crease_offset, cfg.top + 30.0f};
+
+    strikers::PlayerInput hold_x{};
+    hold_x.charge_shot = true;
+    const float target_time = cfg.shot_charge_time + cfg.mega_charge_time * 0.8f;
+    const int frames = static_cast<int>(std::ceil(target_time * 60.0f));
+    for (int i = 0; i < frames; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+
+    strikers::PlayerInput release_x{};
+    release_x.charge_shot = false;
+    sim.step(1.0f / 60.0f, release_x);
+    assert(sim.active_mega_ball_count() >= 2);
+
+    bool scored = false;
+    for (int i = 0; i < 20; ++i) {
+        const auto res = sim.step(1.0f / 60.0f);
+        if (res.scored_by == strikers::Team::Left) {
+            scored = true;
+            break;
+        }
+    }
+    assert(scored);
+    assert(sim.score_left() == 1);
+    assert(sim.active_mega_ball_count() == 0);
+    assert(!sim.ball().is_mega_strike);
+}
+
 }  // namespace
 
 int main() {
@@ -358,5 +489,8 @@ int main() {
     test_slide_tackle_body_check();
     test_charged_shot();
     test_turbo_stamina_drain_and_regen();
+    test_charged_mega_strike_multiball_and_goalie_knockback();
+    test_perfect_skill_shot_timing_and_curve();
+    test_mega_ball_scores_and_resets_on_kickoff();
     return 0;
 }
