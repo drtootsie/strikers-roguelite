@@ -201,6 +201,148 @@ void test_ai_goalie_crease_and_clear() {
     assert(sim.ball().vel.x < -300.0f);
 }
 
+void test_pass_and_player_switch() {
+    strikers::CagePitchSimulation sim{};
+    assert(sim.active_left_index() == 0);
+
+    // Off-ball A press switches active Left outfielder without passing
+    strikers::PlayerInput switch_input{};
+    switch_input.pass_or_switch = true;
+    const auto sw1 = sim.step(1.0f / 60.0f, switch_input);
+    assert(sw1.switched_player);
+    assert(!sw1.pass_fired);
+    assert(sim.active_left_index() == 1);
+
+    // Move player 1 next to the ball and press A -> passes toward player 0 and switches
+    sim.ball_mut().pos = {sim.player(1).pos.x + sim.player(1).radius + sim.ball().radius + 4.0f,
+                          sim.player(1).pos.y};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+    const auto pass_res = sim.step(1.0f / 60.0f, switch_input);
+    assert(pass_res.pass_fired);
+    assert(pass_res.switched_player);
+    assert(sim.active_left_index() == 0);
+    assert(sim.ball().vel.y < -400.0f);  // Directed upward toward player 0
+}
+
+void test_lob_arc_and_clearance() {
+    strikers::CagePitchSimulation sim{};
+    const auto& cfg = sim.config();
+
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {400.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {400.0f + p0.radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    // Place an opposing outfielder directly in the lob path
+    auto& opp = sim.player_mut(3);
+    opp.pos = {560.0f, 360.0f};
+    opp.vel = {0.0f, 0.0f};
+
+    strikers::PlayerInput lob_input{};
+    lob_input.lob = true;
+    const auto res = sim.step(1.0f / 60.0f, lob_input);
+    assert(res.lob_fired);
+    assert(sim.ball().is_airborne());
+    assert(sim.ball().vz > 300.0f);
+
+    float max_z = sim.ball().z;
+    bool cleared_defender = false;
+    for (int i = 0; i < 60; ++i) {
+        sim.step(1.0f / 60.0f);
+        max_z = std::max(max_z, sim.ball().z);
+        if (sim.ball().pos.x > opp.pos.x + opp.radius) {
+            cleared_defender = true;
+        }
+    }
+    assert(max_z > cfg.lob_clearance_height);
+    assert(cleared_defender);
+    assert(sim.ball().vel.x > 300.0f);  // Ball was not blocked by defender
+}
+
+void test_slide_tackle_body_check() {
+    strikers::CagePitchSimulation sim{};
+    auto& p0 = sim.player_mut(0);
+    auto& opp = sim.player_mut(3);
+
+    p0.pos = {500.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    opp.pos = {545.0f, 360.0f};
+    opp.vel = {0.0f, 0.0f};
+
+    strikers::PlayerInput tackle_input{};
+    tackle_input.move = {1.0f, 0.0f};
+    tackle_input.tackle = true;
+
+    bool hit = false;
+    for (int i = 0; i < 12; ++i) {
+        const auto res = sim.step(1.0f / 60.0f, (i == 0) ? tackle_input : strikers::PlayerInput{});
+        if (res.tackle_hit) {
+            hit = true;
+            break;
+        }
+    }
+    assert(hit);
+    assert(sim.player(3).is_stunned());
+    assert(sim.player(3).vel.x > 250.0f);
+}
+
+void test_charged_shot() {
+    strikers::CagePitchSimulation sim{};
+    const auto& cfg = sim.config();
+
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {500.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {500.0f + p0.radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    // Hold X to full charge
+    strikers::PlayerInput hold_x{};
+    hold_x.charge_shot = true;
+    const int charge_frames = static_cast<int>(std::ceil(cfg.shot_charge_time * 60.0f)) + 2;
+    for (int i = 0; i < charge_frames; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    assert(sim.player(0).shot_charge >= 0.99f);
+
+    // Release X to fire charged shot
+    strikers::PlayerInput release_x{};
+    release_x.charge_shot = false;
+    const auto shot_res = sim.step(1.0f / 60.0f, release_x);
+    assert(shot_res.shot_fired);
+    assert(shot_res.charged_shot);
+    assert(sim.ball().vel.x > cfg.player_kick_speed + 200.0f);
+    assert(std::abs(sim.player(0).shot_charge) < 1e-5f);
+}
+
+void test_turbo_stamina_drain_and_regen() {
+    strikers::CagePitchSimulation sim{};
+    const auto& cfg = sim.config();
+
+    strikers::PlayerInput turbo_move{};
+    turbo_move.move = {1.0f, 0.0f};
+    turbo_move.turbo = true;
+
+    for (int i = 0; i < 30; ++i) {
+        sim.step(1.0f / 60.0f, turbo_move);
+    }
+    assert(sim.player(0).is_using_turbo);
+    assert(sim.player(0).vel.x > cfg.player_speed * 1.3f);
+    const float drained_stamina = sim.player(0).turbo_stamina;
+    assert(drained_stamina < 0.85f);
+
+    // Release turbo and verify stamina regenerates
+    strikers::PlayerInput normal_move{};
+    normal_move.move = {1.0f, 0.0f};
+    normal_move.turbo = false;
+    for (int i = 0; i < 30; ++i) {
+        sim.step(1.0f / 60.0f, normal_move);
+    }
+    assert(!sim.player(0).is_using_turbo);
+    assert(sim.player(0).turbo_stamina > drained_stamina);
+}
+
 }  // namespace
 
 int main() {
@@ -211,5 +353,10 @@ int main() {
     test_3v3_squad_formation();
     test_electric_fence_wall_slam_stun_and_decay();
     test_ai_goalie_crease_and_clear();
+    test_pass_and_player_switch();
+    test_lob_arc_and_clearance();
+    test_slide_tackle_body_check();
+    test_charged_shot();
+    test_turbo_stamina_drain_and_regen();
     return 0;
 }

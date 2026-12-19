@@ -217,6 +217,16 @@ void draw_players(SDL_Renderer* renderer, const strikers::CagePitchSimulation& s
             draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius + 6.0f, 24);
         }
 
+        if (p.is_using_turbo) {
+            SDL_SetRenderDrawColor(renderer, 34, 211, 238, 220);
+            draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius + 9.0f, 16);
+        }
+
+        if (p.is_tackling()) {
+            SDL_SetRenderDrawColor(renderer, 251, 146, 60, 255);
+            draw_circle_outline(renderer, p.pos.x, p.pos.y, p.radius + 11.0f, 18);
+        }
+
         if (p.is_stunned()) {
             const bool flash = ((ticks_ms / 60) % 2) == 0;
             SDL_SetRenderDrawColor(renderer, flash ? 250 : 125, flash ? 204 : 211, flash ? 21 : 252, 255);
@@ -245,14 +255,36 @@ void draw_players(SDL_Renderer* renderer, const strikers::CagePitchSimulation& s
                            static_cast<int>(std::lround(p.pos.y)),
                            static_cast<int>(std::lround(fx)),
                            static_cast<int>(std::lround(fy)));
+
+        // Shot charge meter above active player
+        if (p.shot_charge > 0.01f) {
+            const int bar_w = 34;
+            const int bar_h = 5;
+            const int bx = static_cast<int>(std::lround(p.pos.x)) - bar_w / 2;
+            const int by = static_cast<int>(std::lround(p.pos.y - p.radius)) - 14;
+            SDL_SetRenderDrawColor(renderer, 15, 23, 42, 230);
+            SDL_Rect bg{bx - 1, by - 1, bar_w + 2, bar_h + 2};
+            SDL_RenderFillRect(renderer, &bg);
+            const bool max_charge = p.shot_charge >= sim.config().charged_shot_threshold;
+            SDL_SetRenderDrawColor(renderer, max_charge ? 249 : 250, max_charge ? 115 : 204, max_charge ? 22 : 21, 255);
+            SDL_Rect fill{bx, by, static_cast<int>(std::lround(bar_w * std::clamp(p.shot_charge, 0.0f, 1.0f))), bar_h};
+            SDL_RenderFillRect(renderer, &fill);
+        }
     }
 }
 
 void draw_ball(SDL_Renderer* renderer, const strikers::BallState& ball) noexcept {
+    // Ground shadow for 2.5D lob depth
+    SDL_SetRenderDrawColor(renderer, 8, 28, 18, 180);
+    const float shadow_r = std::max(4.0f, ball.radius * (1.0f - std::min(ball.z, 120.0f) * 0.003f));
+    draw_filled_circle(renderer, ball.pos.x, ball.pos.y, shadow_r);
+
+    const float draw_y = ball.pos.y - ball.z;
+    const float draw_r = ball.radius * (1.0f + std::min(ball.z, 120.0f) * 0.004f);
     SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
-    draw_filled_circle(renderer, ball.pos.x, ball.pos.y, ball.radius);
+    draw_filled_circle(renderer, ball.pos.x, draw_y, draw_r);
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
-    draw_circle_outline(renderer, ball.pos.x, ball.pos.y, ball.radius, 16);
+    draw_circle_outline(renderer, ball.pos.x, draw_y, draw_r, 16);
 }
 
 void draw_hud(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim) noexcept {
@@ -270,6 +302,17 @@ void draw_hud(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim) 
         SDL_Rect pip{678 + i * 18, 20, 12, 18};
         SDL_RenderFillRect(renderer, &pip);
     }
+
+    // Active player Turbo Stamina gauge (top-left)
+    const auto& active = sim.player(sim.active_left_index());
+    const int stamina_w = 140;
+    const int stamina_h = 10;
+    SDL_Rect frame{60, 24, stamina_w + 4, stamina_h + 4};
+    SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
+    SDL_RenderFillRect(renderer, &frame);
+    SDL_SetRenderDrawColor(renderer, active.is_using_turbo ? 250 : 34, active.is_using_turbo ? 204 : 211, active.is_using_turbo ? 21 : 238, 255);
+    SDL_Rect fill{62, 26, static_cast<int>(std::lround(stamina_w * std::clamp(active.turbo_stamina, 0.0f, 1.0f))), stamina_h};
+    SDL_RenderFillRect(renderer, &fill);
 }
 
 }  // namespace
@@ -312,8 +355,9 @@ int main(int argc, char* argv[]) {
     strikers::CagePitchSimulation sim{};
     int last_left_score = -1;
     int last_right_score = -1;
-    bool prev_switch_pressed = false;
+    bool prev_pass_pressed = false;
     bool prev_tackle_pressed = false;
+    bool prev_lob_pressed = false;
     bool running = true;
     uint64_t last = SDL_GetPerformanceCounter();
     const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -351,10 +395,12 @@ int main(int argc, char* argv[]) {
         if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) input.move.x += 1.0f;
         if (keys[SDL_SCANCODE_W] || keys[SDL_SCANCODE_UP]) input.move.y -= 1.0f;
         if (keys[SDL_SCANCODE_S] || keys[SDL_SCANCODE_DOWN]) input.move.y += 1.0f;
-        if (keys[SDL_SCANCODE_SPACE] || keys[SDL_SCANCODE_J]) input.kick = true;
 
-        bool tackle_held = (keys[SDL_SCANCODE_LSHIFT] != 0) || (keys[SDL_SCANCODE_K] != 0);
-        bool switch_held = (keys[SDL_SCANCODE_TAB] != 0) || (keys[SDL_SCANCODE_Q] != 0);
+        bool pass_held = (keys[SDL_SCANCODE_K] != 0) || (keys[SDL_SCANCODE_E] != 0);
+        bool tackle_held = (keys[SDL_SCANCODE_L] != 0) || (keys[SDL_SCANCODE_C] != 0);
+        bool lob_held = (keys[SDL_SCANCODE_U] != 0) || (keys[SDL_SCANCODE_Q] != 0);
+        input.charge_shot = (keys[SDL_SCANCODE_SPACE] != 0) || (keys[SDL_SCANCODE_J] != 0);
+        input.turbo = (keys[SDL_SCANCODE_LSHIFT] != 0);
         bool reset_pressed = (keys[SDL_SCANCODE_R] != 0);
 
         if (controller) {
@@ -368,30 +414,34 @@ int main(int argc, char* argv[]) {
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) input.move.y = -1.0f;
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) input.move.y = 1.0f;
 
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A) ||
-                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
-                input.kick = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_A)) {
+                pass_held = true;
             }
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B) ||
-                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) {
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_B)) {
                 tackle_held = true;
             }
-            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y) ||
-                SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
-                switch_held = true;
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_X)) {
+                input.charge_shot = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) {
+                lob_held = true;
+            }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
+                input.turbo = true;
             }
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START)) {
                 reset_pressed = true;
             }
         }
 
+        input.pass_or_switch = pass_held && !prev_pass_pressed;
+        prev_pass_pressed = pass_held;
+
         input.tackle = tackle_held && !prev_tackle_pressed;
         prev_tackle_pressed = tackle_held;
 
-        if (switch_held && !prev_switch_pressed) {
-            sim.set_active_left_index(sim.active_left_index() == 0 ? 1 : 0);
-        }
-        prev_switch_pressed = switch_held;
+        input.lob = lob_held && !prev_lob_pressed;
+        prev_lob_pressed = lob_held;
 
         if (reset_pressed) {
             sim.reset_match();
