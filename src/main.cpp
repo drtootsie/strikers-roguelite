@@ -15,14 +15,103 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #endif
 
 #include "cage_pitch.hpp"
+#include "meta_progression.hpp"
 #include "tournament.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace {
+
+std::array<uint8_t, 7> glyph_rows(char ch) noexcept {
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    const char c = static_cast<char>(std::toupper(uc));
+    switch (c) {
+        case 'A': return {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+        case 'B': return {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E};
+        case 'C': return {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E};
+        case 'D': return {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E};
+        case 'E': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F};
+        case 'F': return {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10};
+        case 'G': return {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F};
+        case 'H': return {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
+        case 'I': return {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E};
+        case 'J': return {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C};
+        case 'K': return {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11};
+        case 'L': return {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F};
+        case 'M': return {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11};
+        case 'N': return {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11};
+        case 'O': return {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+        case 'P': return {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10};
+        case 'Q': return {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D};
+        case 'R': return {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11};
+        case 'S': return {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E};
+        case 'T': return {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+        case 'U': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E};
+        case 'V': return {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04};
+        case 'W': return {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11};
+        case 'X': return {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11};
+        case 'Y': return {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04};
+        case 'Z': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F};
+        case '0': return {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E};
+        case '1': return {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E};
+        case '2': return {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F};
+        case '3': return {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E};
+        case '4': return {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02};
+        case '5': return {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E};
+        case '6': return {0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E};
+        case '7': return {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08};
+        case '8': return {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E};
+        case '9': return {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E};
+        case ':': return {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00};
+        case '-': return {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+        case '+': return {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00};
+        case '/': return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
+        case '!': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
+        case '.': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C};
+        case '(': return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
+        case ')': return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
+        case '|': return {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04};
+        default:  return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    }
+}
+
+void draw_text(SDL_Renderer* renderer, int x, int y, int scale, std::string_view text,
+               Uint8 r, Uint8 g, Uint8 b, Uint8 a = 255) noexcept {
+    SDL_SetRenderDrawColor(renderer, r, g, b, a);
+    int cursor_x = x;
+    for (char ch : text) {
+        const auto rows = glyph_rows(ch);
+        for (int row = 0; row < 7; ++row) {
+            const uint8_t bits = rows[static_cast<size_t>(row)];
+            for (int col = 0; col < 5; ++col) {
+                if ((bits & (1u << (4 - col))) != 0u) {
+                    SDL_Rect px{cursor_x + col * scale, y + row * scale, scale, scale};
+                    SDL_RenderFillRect(renderer, &px);
+                }
+            }
+        }
+        cursor_x += 6 * scale;
+    }
+}
+
+int measure_text_width(std::string_view text, int scale) noexcept {
+    if (text.empty()) {
+        return 0;
+    }
+    return static_cast<int>(text.size()) * 6 * scale - scale;
+}
+
+void draw_text_centered(SDL_Renderer* renderer, int cx, int y, int scale, std::string_view text,
+                        Uint8 r, Uint8 g, Uint8 b, Uint8 a = 255) noexcept {
+    const int w = measure_text_width(text, scale);
+    draw_text(renderer, cx - w / 2, y, scale, text, r, g, b, a);
+}
 
 SDL_Rect to_sdl_rect(const strikers::RectF& r) noexcept {
     return SDL_Rect{
@@ -56,22 +145,26 @@ void draw_circle_outline(SDL_Renderer* renderer, float cx, float cy, float radiu
     }
 }
 
-void draw_pitch_markings(SDL_Renderer* renderer, const strikers::PitchConfig& cfg) noexcept {
+void draw_pitch_markings(SDL_Renderer* renderer, const strikers::PitchConfig& cfg,
+                         const strikers::PitchThemeProfile& theme) noexcept {
     const SDL_Rect pitch = to_sdl_rect(cfg.pitch_rect());
-    SDL_SetRenderDrawColor(renderer, 18, 78, 42, 255);
+    SDL_SetRenderDrawColor(renderer, theme.turf_primary.r, theme.turf_primary.g,
+                           theme.turf_primary.b, theme.turf_primary.a);
     SDL_RenderFillRect(renderer, &pitch);
 
     // Alternating mowed turf stripes
     const int stripe_count = 10;
     const int stripe_w = pitch.w / stripe_count;
-    SDL_SetRenderDrawColor(renderer, 22, 92, 50, 255);
+    SDL_SetRenderDrawColor(renderer, theme.turf_stripe.r, theme.turf_stripe.g,
+                           theme.turf_stripe.b, theme.turf_stripe.a);
     for (int i = 0; i < stripe_count; i += 2) {
         SDL_Rect stripe{pitch.x + i * stripe_w, pitch.y, stripe_w, pitch.h};
         SDL_RenderFillRect(renderer, &stripe);
     }
 
     // Halfway line and center circle
-    SDL_SetRenderDrawColor(renderer, 226, 232, 240, 180);
+    SDL_SetRenderDrawColor(renderer, theme.markings.r, theme.markings.g,
+                           theme.markings.b, theme.markings.a);
     const int cx = static_cast<int>(std::lround(cfg.center_x()));
     const int cy = static_cast<int>(std::lround(cfg.center_y()));
     SDL_RenderDrawLine(renderer, cx, pitch.y, cx, pitch.y + pitch.h);
@@ -151,11 +244,13 @@ void draw_electric_segment(SDL_Renderer* renderer, float x0, float y0, float x1,
     }
 }
 
-void draw_electric_fence(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim, uint32_t ticks_ms) noexcept {
+void draw_electric_fence(SDL_Renderer* renderer, const strikers::CagePitchSimulation& sim,
+                         const strikers::PitchThemeProfile& theme, uint32_t ticks_ms) noexcept {
     const auto& cfg = sim.config();
 
     // Base electrified perimeter rails
-    SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+    SDL_SetRenderDrawColor(renderer, theme.fence_primary.r, theme.fence_primary.g,
+                           theme.fence_primary.b, theme.fence_primary.a);
     SDL_RenderDrawLine(renderer, static_cast<int>(cfg.left), static_cast<int>(cfg.top),
                        static_cast<int>(cfg.right), static_cast<int>(cfg.top));
     SDL_RenderDrawLine(renderer, static_cast<int>(cfg.left), static_cast<int>(cfg.bottom),
@@ -172,7 +267,8 @@ void draw_electric_fence(SDL_Renderer* renderer, const strikers::CagePitchSimula
                        static_cast<int>(cfg.right), static_cast<int>(cfg.bottom));
 
     // Subtle ambient electric arcs along the cage walls
-    SDL_SetRenderDrawColor(renderer, 125, 211, 252, 180);
+    SDL_SetRenderDrawColor(renderer, theme.fence_arc.r, theme.fence_arc.g,
+                           theme.fence_arc.b, theme.fence_arc.a);
     draw_electric_segment(renderer, cfg.left, cfg.top, cfg.right, cfg.top, 28, 3.0f, ticks_ms);
     draw_electric_segment(renderer, cfg.left, cfg.bottom, cfg.right, cfg.bottom, 28, 3.0f, ticks_ms + 31);
     draw_electric_segment(renderer, cfg.left, cfg.top, cfg.left, cfg.goal_top, 8, 3.0f, ticks_ms + 67);
@@ -424,27 +520,63 @@ void draw_powerup_crates(SDL_Renderer* renderer, const strikers::CagePitchSimula
     }
 }
 
-void draw_captain_draft_overlay(SDL_Renderer* renderer, strikers::CaptainType selected) noexcept {
-    SDL_SetRenderDrawColor(renderer, 10, 15, 30, 225);
-    SDL_Rect backdrop{140, 120, 1000, 480};
+enum class LockerTab : uint8_t {
+    Captains = 0,
+    Pitches = 1,
+    Achievements = 2
+};
+
+void set_captain_emblem_color(SDL_Renderer* renderer, strikers::CaptainType type) noexcept {
+    switch (type) {
+        case strikers::CaptainType::Striker:
+            SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
+            break;
+        case strikers::CaptainType::Enforcer:
+            SDL_SetRenderDrawColor(renderer, 244, 63, 94, 255);
+            break;
+        case strikers::CaptainType::Playmaker:
+            SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+            break;
+        case strikers::CaptainType::Speedster:
+            SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+            break;
+        case strikers::CaptainType::Dynamo:
+            SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+            break;
+        case strikers::CaptainType::Valkyrie:
+            SDL_SetRenderDrawColor(renderer, 192, 132, 252, 255);
+            break;
+    }
+}
+
+void draw_captain_draft_overlay(SDL_Renderer* renderer,
+                                const strikers::MetaProgression& meta,
+                                strikers::CaptainType selected) noexcept {
+    SDL_SetRenderDrawColor(renderer, 10, 15, 30, 232);
+    SDL_Rect backdrop{110, 70, 1060, 580};
     SDL_RenderFillRect(renderer, &backdrop);
     SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
     SDL_RenderDrawRect(renderer, &backdrop);
 
-    constexpr std::array<strikers::CaptainType, 4> kCaptains{
-        strikers::CaptainType::Striker,
-        strikers::CaptainType::Enforcer,
-        strikers::CaptainType::Playmaker,
-        strikers::CaptainType::Speedster
-    };
+    const auto pitch_prof = strikers::get_pitch_theme_profile(meta.selected_pitch());
+    draw_text(renderer, 140, 92, 3, "CAPTAIN DRAFT", 248, 250, 252);
+    const std::string header_right =
+        std::string("COINS: ") + std::to_string(meta.coins()) + "  |  PITCH: " + pitch_prof.name;
+    draw_text(renderer, 1140 - measure_text_width(header_right, 2), 96, 2, header_right, 250, 204, 21);
 
-    for (size_t i = 0; i < kCaptains.size(); ++i) {
-        const auto prof = strikers::get_captain_profile(kCaptains[i]);
-        const bool is_sel = (kCaptains[i] == selected);
-        const int card_x = 180 + static_cast<int>(i) * 235;
-        const int card_y = 170;
-        const int card_w = 215;
-        const int card_h = 370;
+    for (size_t i = 0; i < strikers::kCaptainCount; ++i) {
+        const auto cap_type = static_cast<strikers::CaptainType>(i);
+        const auto prof = strikers::get_captain_profile(cap_type);
+        const bool is_sel = (cap_type == selected);
+        const bool unlocked = meta.is_captain_unlocked(cap_type);
+        const uint32_t cost = strikers::get_captain_unlock_cost(cap_type);
+
+        const int col = static_cast<int>(i % 3);
+        const int row = static_cast<int>(i / 3);
+        const int card_x = 140 + col * 340;
+        const int card_y = 142 + row * 224;
+        const int card_w = 320;
+        const int card_h = 204;
 
         SDL_Rect card{card_x, card_y, card_w, card_h};
         SDL_SetRenderDrawColor(renderer, is_sel ? 30 : 15, is_sel ? 41 : 23, is_sel ? 59 : 42, 255);
@@ -452,21 +584,28 @@ void draw_captain_draft_overlay(SDL_Renderer* renderer, strikers::CaptainType se
         SDL_SetRenderDrawColor(renderer, is_sel ? 250 : 71, is_sel ? 204 : 85, is_sel ? 21 : 105, 255);
         SDL_RenderDrawRect(renderer, &card);
 
-        // Captain emblem circle
-        const float cx = static_cast<float>(card_x + card_w / 2);
-        const float cy = static_cast<float>(card_y + 72);
-        if (prof.type == strikers::CaptainType::Striker) {
-            SDL_SetRenderDrawColor(renderer, 249, 115, 22, 255);
-        } else if (prof.type == strikers::CaptainType::Enforcer) {
-            SDL_SetRenderDrawColor(renderer, 244, 63, 94, 255);
-        } else if (prof.type == strikers::CaptainType::Playmaker) {
-            SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
+        const float cx = static_cast<float>(card_x + 54);
+        const float cy = static_cast<float>(card_y + 62);
+        if (unlocked) {
+            set_captain_emblem_color(renderer, cap_type);
         } else {
-            SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
+            SDL_SetRenderDrawColor(renderer, 71, 85, 105, 255);
         }
-        draw_filled_circle(renderer, cx, cy, 34.0f * prof.radius_mult);
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-        draw_circle_outline(renderer, cx, cy, 34.0f * prof.radius_mult, 20);
+        draw_filled_circle(renderer, cx, cy, 28.0f * prof.radius_mult);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, unlocked ? 255 : 120);
+        draw_circle_outline(renderer, cx, cy, 28.0f * prof.radius_mult, 20);
+
+        draw_text(renderer, card_x + 104, card_y + 22, 2, prof.name,
+                  unlocked ? 248 : 148, unlocked ? 250 : 163, unlocked ? 252 : 184);
+        draw_text(renderer, card_x + 104, card_y + 46, 2, prof.hyper_name,
+                  unlocked ? 56 : 100, unlocked ? 189 : 116, unlocked ? 248 : 139);
+
+        if (!unlocked) {
+            const std::string lock_txt = std::string("LOCKED - ") + std::to_string(cost) + " COINS";
+            draw_text(renderer, card_x + 104, card_y + 72, 2, lock_txt, 250, 204, 21);
+        } else {
+            draw_text(renderer, card_x + 104, card_y + 72, 2, "READY", 74, 222, 128);
+        }
 
         // Stat bars: Speed, Shot, Tackle, Curve
         const std::array<float, 4> stats{
@@ -476,31 +615,227 @@ void draw_captain_draft_overlay(SDL_Renderer* renderer, strikers::CaptainType se
             std::clamp((prof.curve_mult - 0.6f) / 1.1f, 0.1f, 1.0f)
         };
         for (size_t s = 0; s < stats.size(); ++s) {
-            const int bx = card_x + 24;
-            const int by = card_y + 150 + static_cast<int>(s) * 36;
-            const int bw = card_w - 48;
-            SDL_Rect bg{bx, by, bw, 14};
+            const int bx = card_x + 22;
+            const int by = card_y + 114 + static_cast<int>(s) * 20;
+            const int bw = card_w - 44;
+            SDL_Rect bg{bx, by, bw, 10};
             SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
             SDL_RenderFillRect(renderer, &bg);
-            SDL_Rect fill{bx, by, static_cast<int>(std::lround(bw * stats[s])), 14};
-            SDL_SetRenderDrawColor(renderer, is_sel ? 34 : 148, is_sel ? 211 : 163, is_sel ? 238 : 184, 255);
+            SDL_Rect fill{bx, by, static_cast<int>(std::lround(bw * stats[s])), 10};
+            if (!unlocked) {
+                SDL_SetRenderDrawColor(renderer, 71, 85, 105, 255);
+            } else if (is_sel) {
+                SDL_SetRenderDrawColor(renderer, 34, 211, 238, 255);
+            } else {
+                SDL_SetRenderDrawColor(renderer, 148, 163, 184, 255);
+            }
             SDL_RenderFillRect(renderer, &fill);
         }
     }
+
+    draw_text_centered(renderer, 640, 610, 2,
+                       "A: START RUN   |   Y: LOCKER ROOM   |   LB/RB: CYCLE PITCH",
+                       203, 213, 225);
+}
+
+void draw_locker_room_overlay(SDL_Renderer* renderer,
+                              const strikers::MetaProgression& meta,
+                              LockerTab tab,
+                              size_t item_index) noexcept {
+    SDL_SetRenderDrawColor(renderer, 10, 15, 30, 240);
+    SDL_Rect backdrop{100, 65, 1080, 590};
+    SDL_RenderFillRect(renderer, &backdrop);
+    SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
+    SDL_RenderDrawRect(renderer, &backdrop);
+
+    draw_text(renderer, 132, 88, 3, "LOCKER ROOM META-SHOP", 250, 204, 21);
+    const std::string coin_str = std::string("VOLT COINS: ") + std::to_string(meta.coins());
+    draw_text(renderer, 1148 - measure_text_width(coin_str, 2), 92, 2, coin_str, 74, 222, 128);
+
+    // Tabs: CAPTAINS | PITCHES | TROPHIES
+    constexpr std::array<const char*, 3> kTabLabels{"CAPTAINS", "PITCHES", "TROPHIES"};
+    for (size_t t = 0; t < kTabLabels.size(); ++t) {
+        const bool active_tab = (static_cast<size_t>(tab) == t);
+        SDL_Rect tab_rect{132 + static_cast<int>(t) * 230, 134, 210, 34};
+        SDL_SetRenderDrawColor(renderer, active_tab ? 30 : 15, active_tab ? 41 : 23, active_tab ? 59 : 42, 255);
+        SDL_RenderFillRect(renderer, &tab_rect);
+        SDL_SetRenderDrawColor(renderer, active_tab ? 56 : 71, active_tab ? 189 : 85, active_tab ? 248 : 105, 255);
+        SDL_RenderDrawRect(renderer, &tab_rect);
+        draw_text_centered(renderer, tab_rect.x + tab_rect.w / 2, tab_rect.y + 10, 2, kTabLabels[t],
+                           active_tab ? 250 : 148, active_tab ? 204 : 163, active_tab ? 21 : 184);
+    }
+
+    if (tab == LockerTab::Captains) {
+        for (size_t i = 0; i < strikers::kCaptainCount; ++i) {
+            const auto cap_type = static_cast<strikers::CaptainType>(i);
+            const auto prof = strikers::get_captain_profile(cap_type);
+            const bool is_sel = (i == item_index);
+            const bool unlocked = meta.is_captain_unlocked(cap_type);
+            const bool equipped = (meta.selected_captain() == cap_type);
+            const uint32_t cost = strikers::get_captain_unlock_cost(cap_type);
+
+            const int col = static_cast<int>(i % 3);
+            const int row = static_cast<int>(i / 3);
+            SDL_Rect card{132 + col * 344, 192 + row * 195, 324, 175};
+            SDL_SetRenderDrawColor(renderer, is_sel ? 30 : 15, is_sel ? 41 : 23, is_sel ? 59 : 42, 255);
+            SDL_RenderFillRect(renderer, &card);
+            SDL_SetRenderDrawColor(renderer, is_sel ? 250 : 71, is_sel ? 204 : 85, is_sel ? 21 : 105, 255);
+            SDL_RenderDrawRect(renderer, &card);
+
+            const float cx = static_cast<float>(card.x + 48);
+            const float cy = static_cast<float>(card.y + 62);
+            set_captain_emblem_color(renderer, cap_type);
+            draw_filled_circle(renderer, cx, cy, 26.0f * prof.radius_mult);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            draw_circle_outline(renderer, cx, cy, 26.0f * prof.radius_mult, 18);
+
+            draw_text(renderer, card.x + 92, card.y + 24, 2, prof.name, 248, 250, 252);
+            draw_text(renderer, card.x + 92, card.y + 50, 2, prof.hyper_name, 56, 189, 248);
+
+            if (equipped) {
+                draw_text(renderer, card.x + 92, card.y + 114, 2, "EQUIPPED", 74, 222, 128);
+            } else if (unlocked) {
+                draw_text(renderer, card.x + 92, card.y + 114, 2, "A: EQUIP", 226, 232, 240);
+            } else {
+                const std::string price = std::string("A: BUY ") + std::to_string(cost) + " COINS";
+                const bool afford = meta.coins() >= cost;
+                draw_text(renderer, card.x + 92, card.y + 114, 2, price,
+                          afford ? 250 : 244, afford ? 204 : 63, afford ? 21 : 94);
+            }
+        }
+    } else if (tab == LockerTab::Pitches) {
+        for (size_t i = 0; i < strikers::kPitchThemeCount; ++i) {
+            const auto pitch_theme = static_cast<strikers::PitchTheme>(i);
+            const auto prof = strikers::get_pitch_theme_profile(pitch_theme);
+            const bool is_sel = (i == item_index);
+            const bool unlocked = meta.is_pitch_unlocked(pitch_theme);
+            const bool equipped = (meta.selected_pitch() == pitch_theme);
+
+            const int col = static_cast<int>(i % 2);
+            const int row = static_cast<int>(i / 2);
+            SDL_Rect card{132 + col * 518, 192 + row * 195, 496, 175};
+            SDL_SetRenderDrawColor(renderer, is_sel ? 30 : 15, is_sel ? 41 : 23, is_sel ? 59 : 42, 255);
+            SDL_RenderFillRect(renderer, &card);
+            SDL_SetRenderDrawColor(renderer, is_sel ? 250 : 71, is_sel ? 204 : 85, is_sel ? 21 : 105, 255);
+            SDL_RenderDrawRect(renderer, &card);
+
+            // Mini pitch preview swatch
+            SDL_Rect preview{card.x + 22, card.y + 26, 140, 94};
+            SDL_SetRenderDrawColor(renderer, prof.turf_primary.r, prof.turf_primary.g, prof.turf_primary.b, 255);
+            SDL_RenderFillRect(renderer, &preview);
+            SDL_Rect stripe1{preview.x + 28, preview.y, 28, preview.h};
+            SDL_Rect stripe2{preview.x + 84, preview.y, 28, preview.h};
+            SDL_SetRenderDrawColor(renderer, prof.turf_stripe.r, prof.turf_stripe.g, prof.turf_stripe.b, 255);
+            SDL_RenderFillRect(renderer, &stripe1);
+            SDL_RenderFillRect(renderer, &stripe2);
+            SDL_SetRenderDrawColor(renderer, prof.fence_primary.r, prof.fence_primary.g, prof.fence_primary.b, 255);
+            SDL_RenderDrawRect(renderer, &preview);
+
+            draw_text(renderer, card.x + 184, card.y + 28, 2, prof.name, 248, 250, 252);
+            draw_text(renderer, card.x + 184, card.y + 56, 2, prof.subtitle,
+                      prof.fence_primary.r, prof.fence_primary.g, prof.fence_primary.b);
+
+            if (equipped) {
+                draw_text(renderer, card.x + 184, card.y + 106, 2, "EQUIPPED", 74, 222, 128);
+            } else if (unlocked) {
+                draw_text(renderer, card.x + 184, card.y + 106, 2, "A: EQUIP", 226, 232, 240);
+            } else {
+                const std::string price = std::string("A: BUY ") + std::to_string(prof.cost) + " COINS";
+                const bool afford = meta.coins() >= prof.cost;
+                draw_text(renderer, card.x + 184, card.y + 106, 2, price,
+                          afford ? 250 : 244, afford ? 204 : 63, afford ? 21 : 94);
+            }
+        }
+    } else {
+        const std::string prog = std::string("UNLOCKED: ") +
+            std::to_string(meta.unlocked_achievement_count()) + "/" +
+            std::to_string(strikers::kAchievementCount);
+        draw_text(renderer, 920, 144, 2, prog, 250, 204, 21);
+
+        for (size_t i = 0; i < strikers::kAchievementCount; ++i) {
+            const auto id = static_cast<strikers::AchievementId>(i);
+            const auto prof = strikers::get_achievement_profile(id);
+            const bool unlocked = meta.is_achievement_unlocked(id);
+            const bool is_sel = (i == item_index);
+
+            const int col = static_cast<int>(i % 2);
+            const int row = static_cast<int>(i / 2);
+            SDL_Rect card{132 + col * 518, 192 + row * 98, 496, 84};
+            SDL_SetRenderDrawColor(renderer, is_sel ? 30 : 15, is_sel ? 41 : 23, is_sel ? 59 : 42, 255);
+            SDL_RenderFillRect(renderer, &card);
+            SDL_SetRenderDrawColor(renderer, unlocked ? 74 : (is_sel ? 250 : 71),
+                                   unlocked ? 222 : (is_sel ? 204 : 85),
+                                   unlocked ? 128 : (is_sel ? 21 : 105), 255);
+            SDL_RenderDrawRect(renderer, &card);
+
+            draw_text(renderer, card.x + 18, card.y + 14, 2, prof.title,
+                      unlocked ? 250 : 148, unlocked ? 204 : 163, unlocked ? 21 : 184);
+            draw_text(renderer, card.x + 18, card.y + 42, 2, prof.description,
+                      unlocked ? 226 : 100, unlocked ? 232 : 116, unlocked ? 240 : 139);
+            const std::string badge = unlocked
+                ? "DONE"
+                : (std::string("+") + std::to_string(prof.coin_reward) + "C");
+            draw_text(renderer, card.x + card.w - 18 - measure_text_width(badge, 2), card.y + 14, 2,
+                      badge, unlocked ? 74 : 250, unlocked ? 222 : 204, unlocked ? 128 : 21);
+        }
+    }
+
+    draw_text_centered(renderer, 640, 616, 2,
+                       "LB/RB: TAB   |   LEFT/RIGHT: SELECT   |   A: BUY/EQUIP   |   B/Y: BACK",
+                       203, 213, 225);
+}
+
+void draw_toast_popup(SDL_Renderer* renderer, const strikers::ToastNotification* toast) noexcept {
+    if (!toast || !toast->active) {
+        return;
+    }
+    Uint8 ar = 250;
+    Uint8 ag = 204;
+    Uint8 ab = 21;
+    if (toast->kind == strikers::ToastKind::Unlock) {
+        ar = 56; ag = 189; ab = 248;
+    } else if (toast->kind == strikers::ToastKind::Warning) {
+        ar = 244; ag = 63; ab = 94;
+    }
+
+    const int box_w = 520;
+    const int box_h = 66;
+    const int box_x = 640 - box_w / 2;
+    const int box_y = 44;
+    SDL_Rect box{box_x, box_y, box_w, box_h};
+    SDL_SetRenderDrawColor(renderer, 15, 23, 42, 245);
+    SDL_RenderFillRect(renderer, &box);
+    SDL_SetRenderDrawColor(renderer, ar, ag, ab, 255);
+    SDL_RenderDrawRect(renderer, &box);
+
+    SDL_Rect stripe{box_x, box_y, 8, box_h};
+    SDL_RenderFillRect(renderer, &stripe);
+
+    draw_text(renderer, box_x + 22, box_y + 12, 2, toast->title, ar, ag, ab);
+    draw_text(renderer, box_x + 22, box_y + 36, 2, toast->subtitle, 226, 232, 240);
+
+    const float frac = (toast->duration > 1e-4f)
+        ? std::clamp(toast->timer / toast->duration, 0.0f, 1.0f)
+        : 0.0f;
+    SDL_Rect timer_bar{box_x + 8, box_y + box_h - 4,
+                       static_cast<int>(std::lround((box_w - 8) * frac)), 4};
+    SDL_RenderFillRect(renderer, &timer_bar);
 }
 
 void draw_relic_draft_overlay(SDL_Renderer* renderer,
                               const strikers::TournamentRun& tournament,
                               size_t selected_idx) noexcept {
     SDL_SetRenderDrawColor(renderer, 10, 15, 30, 230);
-    SDL_Rect backdrop{190, 140, 900, 440};
+    SDL_Rect backdrop{190, 120, 900, 480};
     SDL_RenderFillRect(renderer, &backdrop);
     SDL_SetRenderDrawColor(renderer, 250, 204, 21, 255);
     SDL_RenderDrawRect(renderer, &backdrop);
+    draw_text_centered(renderer, 640, 146, 3, "DRAFT A RELIC (1-OF-3)", 250, 204, 21);
 
     const auto& offer = tournament.relic_offer();
     for (size_t i = 0; i < offer.size(); ++i) {
         const strikers::RelicType relic = offer[i];
+        const auto prof = strikers::get_relic_profile(relic);
         const bool is_sel = (i == selected_idx);
         const int card_x = 240 + static_cast<int>(i) * 280;
         const int card_y = 200;
@@ -535,23 +870,32 @@ void draw_relic_draft_overlay(SDL_Renderer* renderer,
         draw_filled_circle(renderer, cx, cy, 42.0f);
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         draw_circle_outline(renderer, cx, cy, is_sel ? 50.0f : 42.0f, 24);
+        draw_text_centered(renderer, card_x + card_w / 2, card_y + 205, 2, prof.name, 248, 250, 252);
     }
+    draw_text_centered(renderer, 640, 550, 2, "LEFT/RIGHT: SELECT   |   A: EQUIP RELIC", 203, 213, 225);
 }
 
-void draw_end_run_overlay(SDL_Renderer* renderer, bool champion) noexcept {
+void draw_end_run_overlay(SDL_Renderer* renderer, bool champion, uint32_t coins) noexcept {
     SDL_SetRenderDrawColor(renderer, 10, 15, 30, 230);
-    SDL_Rect backdrop{340, 210, 600, 300};
+    SDL_Rect backdrop{320, 195, 640, 330};
     SDL_RenderFillRect(renderer, &backdrop);
     SDL_SetRenderDrawColor(renderer, champion ? 250 : 244, champion ? 204 : 63, champion ? 21 : 94, 255);
     SDL_RenderDrawRect(renderer, &backdrop);
-    draw_filled_circle(renderer, 640.0f, 360.0f, 64.0f);
+    draw_filled_circle(renderer, 640.0f, 345.0f, 56.0f);
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    draw_circle_outline(renderer, 640.0f, 360.0f, 76.0f, 32);
+    draw_circle_outline(renderer, 640.0f, 345.0f, 68.0f, 32);
+    draw_text_centered(renderer, 640, 222, 3,
+                       champion ? "TOURNAMENT CHAMPION!" : "KNOCKED OUT!",
+                       champion ? 250 : 244, champion ? 204 : 63, champion ? 21 : 94);
+    const std::string bank = std::string("VOLT COINS: ") + std::to_string(coins);
+    draw_text_centered(renderer, 640, 434, 2, bank, 74, 222, 128);
+    draw_text_centered(renderer, 640, 470, 2, "A: NEW RUN   |   Y: LOCKER ROOM", 203, 213, 225);
 }
 
 void draw_hud(SDL_Renderer* renderer,
               const strikers::CagePitchSimulation& sim,
-              const strikers::TournamentRun& tournament) noexcept {
+              const strikers::TournamentRun& tournament,
+              const strikers::MetaProgression& meta) noexcept {
     const int left_pips = std::min(sim.score_left(), 10);
     const int right_pips = std::min(sim.score_right(), 10);
 
@@ -578,6 +922,9 @@ void draw_hud(SDL_Renderer* renderer,
     SDL_Rect fill{62, 26, static_cast<int>(std::lround(stamina_w * std::clamp(active.turbo_stamina, 0.0f, 1.0f))), stamina_h};
     SDL_RenderFillRect(renderer, &fill);
 
+    const std::string coins_txt = std::string("COINS ") + std::to_string(meta.coins());
+    draw_text(renderer, 222, 22, 2, coins_txt, 250, 204, 21);
+
     // 4-Round Tournament Bracket pips (top-right)
     for (size_t r = 0; r < strikers::TournamentRun::kTotalRounds; ++r) {
         const int px = 1090 + static_cast<int>(r) * 32;
@@ -603,6 +950,17 @@ int main(int argc, char* argv[]) {
     (void)argv;
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         return 1;
+    }
+
+    std::string save_file_path;
+    if (char* pref_dir = SDL_GetPrefPath("drtootsie", "StrikersRoguelite")) {
+        save_file_path = std::string(pref_dir) + "strikers_save.cfg";
+        SDL_free(pref_dir);
+    }
+
+    strikers::MetaProgression meta{};
+    if (!save_file_path.empty()) {
+        meta.load_from_file(save_file_path);
     }
 
     SDL_Window* window = SDL_CreateWindow(
@@ -634,16 +992,26 @@ int main(int argc, char* argv[]) {
     }
 
     strikers::CagePitchSimulation sim{};
+    sim.select_left_captain(meta.selected_captain());
     strikers::TournamentRun tournament{};
     bool in_draft_screen = true;
-    int draft_index = 0;
+    bool in_locker_room = false;
+    LockerTab locker_tab = LockerTab::Captains;
+    size_t locker_item_index = static_cast<size_t>(meta.selected_captain());
+    int draft_index = static_cast<int>(meta.selected_captain());
     size_t relic_draft_index = 0;
     bool prev_nav_left = false;
     bool prev_nav_right = false;
+    bool prev_nav_up = false;
+    bool prev_nav_down = false;
+    bool prev_lb_pressed = false;
+    bool prev_rb_pressed = false;
     bool prev_draft_toggle = false;
     int last_left_score = -1;
     int last_right_score = -1;
     strikers::TournamentPhase last_phase = strikers::TournamentPhase::CaptainDraft;
+    uint32_t last_coins_title = UINT32_MAX;
+    strikers::PitchTheme last_pitch_title = meta.selected_pitch();
     bool prev_pass_pressed = false;
     bool prev_tackle_pressed = false;
     bool prev_lob_pressed = false;
@@ -690,6 +1058,8 @@ int main(int argc, char* argv[]) {
         bool lob_held = (keys[SDL_SCANCODE_U] != 0) || (keys[SDL_SCANCODE_Q] != 0);
         input.charge_shot = (keys[SDL_SCANCODE_SPACE] != 0) || (keys[SDL_SCANCODE_J] != 0);
         input.turbo = (keys[SDL_SCANCODE_LSHIFT] != 0);
+        bool lb_held = (keys[SDL_SCANCODE_LEFTBRACKET] != 0) || (keys[SDL_SCANCODE_1] != 0);
+        bool rb_held = (keys[SDL_SCANCODE_RIGHTBRACKET] != 0) || (keys[SDL_SCANCODE_2] != 0);
         bool reset_pressed = (keys[SDL_SCANCODE_R] != 0);
         bool draft_toggle_held = (keys[SDL_SCANCODE_TAB] != 0);
 
@@ -716,8 +1086,12 @@ int main(int argc, char* argv[]) {
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_Y)) {
                 lob_held = true;
             }
+            if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
+                lb_held = true;
+            }
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
                 input.turbo = true;
+                rb_held = true;
             }
             if (SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_START)) {
                 reset_pressed = true;
@@ -729,10 +1103,21 @@ int main(int argc, char* argv[]) {
 
         const bool nav_left_held = (input.move.x < -0.5f);
         const bool nav_right_held = (input.move.x > 0.5f);
+        const bool nav_up_held = (input.move.y < -0.5f);
+        const bool nav_down_held = (input.move.y > 0.5f);
         const bool nav_left_edge = nav_left_held && !prev_nav_left;
         const bool nav_right_edge = nav_right_held && !prev_nav_right;
+        const bool nav_up_edge = nav_up_held && !prev_nav_up;
+        const bool nav_down_edge = nav_down_held && !prev_nav_down;
         prev_nav_left = nav_left_held;
         prev_nav_right = nav_right_held;
+        prev_nav_up = nav_up_held;
+        prev_nav_down = nav_down_held;
+
+        const bool lb_edge = lb_held && !prev_lb_pressed;
+        const bool rb_edge = rb_held && !prev_rb_pressed;
+        prev_lb_pressed = lb_held;
+        prev_rb_pressed = rb_held;
 
         const bool draft_toggle_edge = draft_toggle_held && !prev_draft_toggle;
         prev_draft_toggle = draft_toggle_held;
@@ -747,27 +1132,99 @@ int main(int argc, char* argv[]) {
         prev_lob_pressed = lob_held;
 
         if (draft_toggle_edge) {
-            in_draft_screen = !in_draft_screen;
+            if (in_locker_room) {
+                in_locker_room = false;
+                in_draft_screen = true;
+            } else {
+                in_draft_screen = !in_draft_screen;
+            }
         }
 
-        if (in_draft_screen) {
+        if (in_locker_room) {
+            auto tab_item_count = [](LockerTab t) noexcept -> size_t {
+                switch (t) {
+                    case LockerTab::Captains: return strikers::kCaptainCount;
+                    case LockerTab::Pitches: return strikers::kPitchThemeCount;
+                    case LockerTab::Achievements: return strikers::kAchievementCount;
+                }
+                return 1;
+            };
+
+            if (lb_edge || nav_up_edge) {
+                const int next_tab = (static_cast<int>(locker_tab) + 2) % 3;
+                locker_tab = static_cast<LockerTab>(next_tab);
+                locker_item_index = 0;
+            } else if (rb_edge || nav_down_edge) {
+                const int next_tab = (static_cast<int>(locker_tab) + 1) % 3;
+                locker_tab = static_cast<LockerTab>(next_tab);
+                locker_item_index = 0;
+            }
+
+            const size_t count = tab_item_count(locker_tab);
             if (nav_left_edge) {
-                draft_index = (draft_index + 3) % 4;
+                locker_item_index = (locker_item_index + count - 1) % count;
             }
             if (nav_right_edge) {
-                draft_index = (draft_index + 1) % 4;
+                locker_item_index = (locker_item_index + 1) % count;
+            }
+
+            if (input.pass_or_switch) {
+                if (locker_tab == LockerTab::Captains) {
+                    const auto cap = static_cast<strikers::CaptainType>(locker_item_index);
+                    if (meta.buy_or_equip_captain(cap)) {
+                        draft_index = static_cast<int>(cap);
+                        sim.select_left_captain(cap);
+                    }
+                } else if (locker_tab == LockerTab::Pitches) {
+                    meta.buy_or_equip_pitch(static_cast<strikers::PitchTheme>(locker_item_index));
+                }
+            }
+
+            if (input.tackle || input.lob) {
+                in_locker_room = false;
+                in_draft_screen = true;
+                draft_index = static_cast<int>(meta.selected_captain());
+                sim.select_left_captain(meta.selected_captain());
+            }
+        } else if (in_draft_screen) {
+            constexpr int kCapCount = static_cast<int>(strikers::kCaptainCount);
+            if (nav_left_edge) {
+                draft_index = (draft_index + kCapCount - 1) % kCapCount;
+            }
+            if (nav_right_edge) {
+                draft_index = (draft_index + 1) % kCapCount;
+            }
+            if (nav_up_edge || nav_down_edge) {
+                draft_index = (draft_index + 3) % kCapCount;
+            }
+            if (lb_edge) {
+                meta.cycle_unlocked_pitch(-1);
+            }
+            if (rb_edge) {
+                meta.cycle_unlocked_pitch(1);
             }
             const auto chosen = static_cast<strikers::CaptainType>(draft_index);
             if (chosen != sim.left_captain()) {
                 sim.select_left_captain(chosen);
                 last_left_score = -1;
             }
-            if (input.pass_or_switch) {
-                tournament.start_new_run(chosen, SDL_GetTicks());
-                tournament.configure_match(sim, true);
-                relic_draft_index = 0;
-                in_draft_screen = false;
-                last_left_score = -1;
+            if (input.lob) {
+                in_locker_room = true;
+                locker_tab = LockerTab::Captains;
+                locker_item_index = static_cast<size_t>(draft_index);
+            } else if (input.pass_or_switch) {
+                if (!meta.is_captain_unlocked(chosen)) {
+                    meta.push_toast("CAPTAIN LOCKED",
+                                    "PRESS Y FOR LOCKER ROOM",
+                                    2.5f, strikers::ToastKind::Warning);
+                } else {
+                    meta.select_captain(chosen);
+                    tournament.start_new_run(chosen, SDL_GetTicks());
+                    tournament.configure_match(sim, true);
+                    relic_draft_index = 0;
+                    in_draft_screen = false;
+                    last_left_score = -1;
+                }
             }
         } else if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
             if (nav_left_edge) {
@@ -778,40 +1235,66 @@ int main(int argc, char* argv[]) {
             }
             if (input.pass_or_switch) {
                 tournament.pick_relic(relic_draft_index);
+                meta.record_relic_drafted();
                 tournament.configure_match(sim, true);
                 relic_draft_index = 0;
                 last_left_score = -1;
             }
         } else if (tournament.phase() == strikers::TournamentPhase::Champion ||
                    tournament.phase() == strikers::TournamentPhase::Eliminated) {
-            if (input.pass_or_switch || reset_pressed) {
+            if (input.lob) {
+                in_locker_room = true;
+                locker_tab = LockerTab::Captains;
+                locker_item_index = static_cast<size_t>(meta.selected_captain());
+            } else if (input.pass_or_switch || reset_pressed) {
                 in_draft_screen = true;
+                draft_index = static_cast<int>(meta.selected_captain());
                 last_left_score = -1;
             }
         } else {
             if (reset_pressed) {
                 tournament.configure_match(sim, true);
             }
-            sim.step(dt, input);
+            const auto step_res = sim.step(dt, input);
+            meta.record_step_events(step_res, true);
+
             const auto& opp = tournament.current_opponent();
             if (sim.score_left() >= opp.goals_to_win || sim.score_right() >= opp.goals_to_win) {
+                const bool player_won = (sim.score_left() > sim.score_right());
+                const bool is_boss = opp.is_boss;
                 tournament.record_match_result(sim.score_left(), sim.score_right());
+                meta.record_match_completed(player_won, is_boss);
                 relic_draft_index = 0;
                 last_left_score = -1;
             }
         }
 
+        meta.update_toasts(dt);
+
+        if (meta.consume_dirty() && !save_file_path.empty()) {
+            meta.save_to_file(save_file_path);
+        }
+
         if (sim.score_left() != last_left_score || sim.score_right() != last_right_score ||
-            tournament.phase() != last_phase) {
+            tournament.phase() != last_phase || meta.coins() != last_coins_title ||
+            meta.selected_pitch() != last_pitch_title) {
             last_left_score = sim.score_left();
             last_right_score = sim.score_right();
             last_phase = tournament.phase();
+            last_coins_title = meta.coins();
+            last_pitch_title = meta.selected_pitch();
             const auto prof = strikers::get_captain_profile(sim.left_captain());
+            const auto pitch_prof = strikers::get_pitch_theme_profile(meta.selected_pitch());
             const auto& opp = tournament.current_opponent();
-            std::string title = std::string("Strikers Roguelite [") + prof.name + "] | " +
-                opp.round_label + " vs " + opp.squad_name + " (" +
-                std::to_string(last_left_score) + " : " + std::to_string(last_right_score) + ")";
-            if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
+            std::string title = std::string("Strikers Roguelite [") + prof.name + " @ " +
+                pitch_prof.name + "] | " + opp.round_label + " vs " + opp.squad_name + " (" +
+                std::to_string(last_left_score) + " : " + std::to_string(last_right_score) +
+                ") | Coins: " + std::to_string(last_coins_title);
+            if (in_locker_room) {
+                title = std::string("Strikers Locker Room | Coins: ") + std::to_string(last_coins_title) +
+                    " | Achievements: " + std::to_string(meta.unlocked_achievement_count()) + "/" +
+                    std::to_string(strikers::kAchievementCount);
+            } else if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
                 const auto relic_prof = strikers::get_relic_profile(tournament.relic_offer()[relic_draft_index]);
                 title = std::string("Relic Draft (1-of-3): ") + relic_prof.name + " - " + relic_prof.effect_summary;
             } else if (tournament.phase() == strikers::TournamentPhase::Champion) {
@@ -822,28 +1305,36 @@ int main(int argc, char* argv[]) {
             SDL_SetWindowTitle(window, title.c_str());
         }
 
+        const auto active_pitch = strikers::get_pitch_theme_profile(meta.selected_pitch());
         const uint32_t ticks_ms = SDL_GetTicks();
         SDL_SetRenderDrawColor(renderer, 15, 23, 42, 255);
         SDL_RenderClear(renderer);
 
-        draw_pitch_markings(renderer, sim.config());
+        draw_pitch_markings(renderer, sim.config(), active_pitch);
         draw_goal_boxes(renderer, sim);
-        draw_electric_fence(renderer, sim, ticks_ms);
+        draw_electric_fence(renderer, sim, active_pitch, ticks_ms);
         draw_powerup_crates(renderer, sim);
         draw_players(renderer, sim, ticks_ms);
         draw_ball(renderer, sim, ticks_ms);
-        draw_hud(renderer, sim, tournament);
-        if (in_draft_screen) {
-            draw_captain_draft_overlay(renderer, sim.left_captain());
+        draw_hud(renderer, sim, tournament, meta);
+        if (in_locker_room) {
+            draw_locker_room_overlay(renderer, meta, locker_tab, locker_item_index);
+        } else if (in_draft_screen) {
+            draw_captain_draft_overlay(renderer, meta, sim.left_captain());
         } else if (tournament.phase() == strikers::TournamentPhase::RelicDraft) {
             draw_relic_draft_overlay(renderer, tournament, relic_draft_index);
         } else if (tournament.phase() == strikers::TournamentPhase::Champion) {
-            draw_end_run_overlay(renderer, true);
+            draw_end_run_overlay(renderer, true, meta.coins());
         } else if (tournament.phase() == strikers::TournamentPhase::Eliminated) {
-            draw_end_run_overlay(renderer, false);
+            draw_end_run_overlay(renderer, false, meta.coins());
         }
+        draw_toast_popup(renderer, meta.active_toast());
 
         SDL_RenderPresent(renderer);
+    }
+
+    if (!save_file_path.empty()) {
+        meta.save_to_file(save_file_path);
     }
 
     if (controller) {

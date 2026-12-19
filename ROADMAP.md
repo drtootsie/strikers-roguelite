@@ -12,4 +12,4 @@ Inspired by *Mario Strikers* and *Tape to Tape*.
 - [x] **Captain & Squad Draft:** Pick *Striker*, *Enforcer*, *Playmaker*, or *Speedster* with unique Hyper Strikes.
 - [x] **4-Round Tournament Bracket:** Knockout bracket leading to Boss Squad (*Iron Strikers*).
 - [x] **Between-Match Relic Draft (1-of-3):** *Bumper Walls*, *Magnetic Ball*, *Giant Goalposts*, *Teleport Pass*, *Chain Lightning Tackles*.
-- [ ] **Locker Room Meta-Shop & Persistent Achievements (`SDL_GetPrefPath`):** Unlockable captains, pitches, and toast popups.
+- [x] **Locker Room Meta-Shop & Persistent Achievements (`SDL_GetPrefPath`):** Unlockable captains, pitches, and toast popups.

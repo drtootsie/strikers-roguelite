@@ -39,14 +39,20 @@ enum class CaptainType : uint8_t {
     Striker = 0,
     Enforcer = 1,
     Playmaker = 2,
-    Speedster = 3
+    Speedster = 3,
+    Dynamo = 4,
+    Valkyrie = 5
 };
+
+static constexpr size_t kCaptainCount = 6;
 
 enum class HyperStrikeType : uint8_t {
     PlasmaVolley = 0,
     ThunderSlam = 1,
     PhantomCurve = 2,
-    HyperBlitz = 3
+    HyperBlitz = 3,
+    VoltSurge = 4,
+    NovaBurst = 5
 };
 
 enum class RelicType : uint8_t {
@@ -92,6 +98,14 @@ constexpr CaptainProfile get_captain_profile(CaptainType type) noexcept {
             return {CaptainType::Speedster, HyperStrikeType::HyperBlitz,
                     "Speedster", "Hyper Blitz",
                     1.22f, 0.95f, 0.85f, 1.08f, 1.35f, 1.20f, 1.10f, 0.92f};
+        case CaptainType::Dynamo:
+            return {CaptainType::Dynamo, HyperStrikeType::VoltSurge,
+                    "Dynamo", "Volt Surge",
+                    1.08f, 1.05f, 1.08f, 1.16f, 1.22f, 1.28f, 1.30f, 0.98f};
+        case CaptainType::Valkyrie:
+            return {CaptainType::Valkyrie, HyperStrikeType::NovaBurst,
+                    "Valkyrie", "Nova Burst",
+                    1.12f, 1.18f, 1.15f, 1.05f, 1.10f, 1.10f, 1.15f, 1.05f};
     }
     return {};
 }
@@ -1186,6 +1200,12 @@ private:
                                 const float goal_dir_y = (p.pos.y > config_.center_y()) ? -1.0f : 1.0f;
                                 curve_spin = goal_dir_y * config_.shot_curve_strength * profile.curve_mult;
                             }
+                        } else if (profile.hyper_strike == HyperStrikeType::VoltSurge) {
+                            speed *= 1.14f;
+                            p.turbo_stamina = 1.0f;
+                            p.speed_boost_timer = std::max(p.speed_boost_timer, 2.0f);
+                        } else if (profile.hyper_strike == HyperStrikeType::NovaBurst) {
+                            speed *= 1.18f;
                         }
 
                         ball_.vel = shot_dir * speed;
@@ -1247,7 +1267,8 @@ private:
                     if (ball_.is_mega_strike) {
                         const float bspeed = length(ball_.vel);
                         const Vec2 impact_dir = (bspeed > 1e-4f) ? (ball_.vel * (1.0f / bspeed)) : (normal * -1.0f);
-                        const bool is_thunder = (ball_.hyper_strike == HyperStrikeType::ThunderSlam);
+                        const bool is_thunder = (ball_.hyper_strike == HyperStrikeType::ThunderSlam ||
+                                                 ball_.hyper_strike == HyperStrikeType::NovaBurst);
                         p.stun_timer = config_.mega_goalie_stun_duration * (is_thunder ? 1.65f : 1.0f);
                         p.vel = impact_dir * (config_.mega_goalie_knockback_speed * (is_thunder ? 1.35f : 1.0f));
                         ball_.is_mega_strike = false;
@@ -1397,7 +1418,8 @@ private:
                         const Vec2 impact_dir = (mspeed > 1e-4f)
                             ? (mb.vel * (1.0f / mspeed))
                             : Vec2{(p.team == Team::Right) ? 1.0f : -1.0f, 0.0f};
-                        const bool is_thunder = (mb.hyper_strike == HyperStrikeType::ThunderSlam);
+                        const bool is_thunder = (mb.hyper_strike == HyperStrikeType::ThunderSlam ||
+                                                 mb.hyper_strike == HyperStrikeType::NovaBurst);
                         p.stun_timer = config_.mega_goalie_stun_duration * (is_thunder ? 1.65f : 1.0f);
                         p.vel = impact_dir * (config_.mega_goalie_knockback_speed * (is_thunder ? 1.35f : 1.0f));
                         result.goalie_knocked_back = true;

@@ -1,10 +1,14 @@
 #include "cage_pitch.hpp"
+#include "meta_progression.hpp"
 #include "tournament.hpp"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <string>
 
 namespace {
 
@@ -777,6 +781,156 @@ void test_relic_effects_in_simulation() {
     }
 }
 
+void test_unlockable_captains_dynamo_and_valkyrie_hyper_strikes() {
+    strikers::PitchConfig cfg{};
+    cfg.auto_spawn_crates = false;
+    strikers::CagePitchSimulation sim{cfg};
+
+    // Dynamo: VoltSurge refills turbo stamina and grants burst speed boost
+    sim.select_left_captain(strikers::CaptainType::Dynamo);
+    sim.reset_kickoff();
+    auto& p0 = sim.player_mut(0);
+    p0.pos = {480.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    p0.turbo_stamina = 0.15f;
+    sim.ball_mut().pos = {p0.pos.x + p0.radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    strikers::PlayerInput hold_x{};
+    hold_x.charge_shot = true;
+    for (int i = 0; i < 65; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    strikers::PlayerInput release_x{};
+    release_x.charge_shot = false;
+    const auto volt_res = sim.step(1.0f / 60.0f, release_x);
+    assert(volt_res.mega_strike_fired);
+    assert(volt_res.hyper_strike_type == strikers::HyperStrikeType::VoltSurge);
+    assert(std::abs(sim.player(0).turbo_stamina - 1.0f) < 1e-5f);
+    assert(sim.player(0).has_speed_boost());
+
+    // Valkyrie: NovaBurst delivers extended goalie stun on impact
+    sim.select_left_captain(strikers::CaptainType::Valkyrie);
+    sim.reset_kickoff();
+    sim.player_mut(0).pos = {cfg.right - 220.0f, cfg.center_y()};
+    sim.player_mut(0).facing = {1.0f, 0.0f};
+    sim.ball_mut().pos = {sim.player(0).pos.x + sim.player(0).radius + cfg.ball_radius + 4.0f, cfg.center_y()};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+    sim.player_mut(5).pos = {cfg.right - cfg.goalie_crease_offset, cfg.center_y()};
+
+    for (int i = 0; i < 70; ++i) {
+        sim.step(1.0f / 60.0f, hold_x);
+    }
+    const auto nova_res = sim.step(1.0f / 60.0f, release_x);
+    assert(nova_res.mega_strike_fired);
+    assert(nova_res.hyper_strike_type == strikers::HyperStrikeType::NovaBurst);
+    bool goalie_hit = false;
+    for (int i = 0; i < 20; ++i) {
+        const auto s = sim.step(1.0f / 60.0f);
+        if (s.goalie_knocked_back) {
+            goalie_hit = true;
+            break;
+        }
+    }
+    assert(goalie_hit);
+    assert(sim.player(5).stun_timer > cfg.mega_goalie_stun_duration * 1.3f);
+}
+
+void test_locker_room_shop_achievements_toasts_and_persistence() {
+    strikers::MetaProgression meta{};
+    assert(meta.is_captain_unlocked(strikers::CaptainType::Striker));
+    assert(meta.is_captain_unlocked(strikers::CaptainType::Speedster));
+    assert(!meta.is_captain_unlocked(strikers::CaptainType::Dynamo));
+    assert(!meta.is_captain_unlocked(strikers::CaptainType::Valkyrie));
+    assert(meta.is_pitch_unlocked(strikers::PitchTheme::NeonCage));
+    assert(!meta.is_pitch_unlocked(strikers::PitchTheme::CyberGrid));
+
+    // Cannot buy locked items without coins; pushes warning toast
+    assert(!meta.purchase_captain(strikers::CaptainType::Dynamo));
+    assert(meta.active_toast() != nullptr);
+    assert(meta.active_toast()->kind == strikers::ToastKind::Warning);
+    assert(!meta.select_captain(strikers::CaptainType::Dynamo));
+    assert(!meta.select_pitch(strikers::PitchTheme::CyberGrid));
+    meta.clear_toasts();
+
+    // Gameplay events award coins, unlock achievements, and queue toasts
+    strikers::StepResult goal_step{};
+    goal_step.scored_by = strikers::Team::Left;
+    goal_step.mega_strike_fired = true;
+    goal_step.perfect_skill_shot = true;
+    goal_step.player_wall_stun = true;
+    goal_step.powerup_collected = strikers::PowerUpType::SpeedBoots;
+    goal_step.powerup_collector_team = strikers::Team::Left;
+    meta.record_step_events(goal_step, true);
+    meta.record_relic_drafted();
+    meta.record_match_completed(true, true);
+
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::FirstStrike));
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::MegaOverdrive));
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::SweetSpotSniper));
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::HighVoltage));
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::SupplyDrop));
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::RelicHunter));
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::IronSlayer));
+    assert(meta.unlocked_achievement_count() == 7);
+    assert(meta.total_goals() == 1);
+    assert(meta.total_wins() == 1);
+    assert(meta.championships() == 1);
+    assert(meta.coins() >= 190);
+    assert(meta.toast_count() == 7);
+
+    // Repeating same achievement does not double-award
+    const uint32_t coins_before_repeat = meta.coins();
+    assert(!meta.unlock_achievement(strikers::AchievementId::FirstStrike));
+    assert(meta.coins() == coins_before_repeat);
+
+    // Advance toast queue until drained
+    for (int i = 0; i < 30; ++i) {
+        meta.update_toasts(1.0f);
+    }
+    assert(meta.toast_count() == 0);
+    assert(meta.active_toast() == nullptr);
+
+    // Purchase unlockable captain (Dynamo) and pitch (CyberGrid) -> triggers LockerRoomVIP
+    assert(meta.buy_or_equip_captain(strikers::CaptainType::Dynamo));
+    assert(meta.is_captain_unlocked(strikers::CaptainType::Dynamo));
+    assert(meta.selected_captain() == strikers::CaptainType::Dynamo);
+    assert(meta.is_achievement_unlocked(strikers::AchievementId::LockerRoomVIP));
+    assert(meta.unlocked_achievement_count() == strikers::kAchievementCount);
+
+    assert(meta.buy_or_equip_pitch(strikers::PitchTheme::CyberGrid));
+    assert(meta.is_pitch_unlocked(strikers::PitchTheme::CyberGrid));
+    assert(meta.selected_pitch() == strikers::PitchTheme::CyberGrid);
+    assert(meta.cycle_unlocked_pitch(1) == strikers::PitchTheme::NeonCage);
+    assert(meta.cycle_unlocked_pitch(1) == strikers::PitchTheme::CyberGrid);
+
+    // Persist to disk and reload in a fresh MetaProgression instance
+    const std::filesystem::path temp_path =
+        std::filesystem::temp_directory_path() / "strikers_roguelite_meta_test.cfg";
+    assert(meta.save_to_file(temp_path.string()));
+
+    strikers::MetaProgression reloaded{};
+    assert(reloaded.load_from_file(temp_path.string()));
+    std::remove(temp_path.string().c_str());
+
+    assert(reloaded.coins() == meta.coins());
+    assert(reloaded.total_goals() == 1);
+    assert(reloaded.total_wins() == 1);
+    assert(reloaded.championships() == 1);
+    assert(reloaded.selected_captain() == strikers::CaptainType::Dynamo);
+    assert(reloaded.selected_pitch() == strikers::PitchTheme::CyberGrid);
+    assert(reloaded.is_captain_unlocked(strikers::CaptainType::Dynamo));
+    assert(reloaded.is_pitch_unlocked(strikers::PitchTheme::CyberGrid));
+    assert(reloaded.unlocked_achievement_count() == strikers::kAchievementCount);
+
+    // Corrupted/locked selection in save falls back safely to unlocked starter
+    strikers::MetaProgression fallback{};
+    assert(fallback.deserialize("coins=25\nselected_captain=5\nselected_pitch=3\nunlocked_captains=0\nunlocked_pitches=0\n"));
+    assert(fallback.coins() == 25);
+    assert(fallback.selected_captain() == strikers::CaptainType::Striker);
+    assert(fallback.selected_pitch() == strikers::PitchTheme::NeonCage);
+}
+
 }  // namespace
 
 int main() {
@@ -800,5 +954,7 @@ int main() {
     test_captain_draft_profiles_and_hyper_strikes();
     test_tournament_4_round_bracket_and_relic_draft();
     test_relic_effects_in_simulation();
+    test_unlockable_captains_dynamo_and_valkyrie_hyper_strikes();
+    test_locker_room_shop_achievements_toasts_and_persistence();
     return 0;
 }
