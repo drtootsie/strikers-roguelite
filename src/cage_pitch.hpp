@@ -98,7 +98,29 @@ struct PitchConfig {
     float player_speed = 320.0f;
     float player_drag = 6.0f;
     float player_kick_speed = 680.0f;
-    float player_tackle_speed = 520.0f;
+    float charged_shot_speed = 1040.0f;
+    float shot_charge_time = 0.65f;
+    float charged_shot_threshold = 0.65f;
+    float charge_move_multiplier = 0.80f;
+    float kick_reach = 18.0f;
+
+    // Pass, lob, slide tackle & turbo parameters
+    float pass_speed = 620.0f;
+    float lob_speed = 500.0f;
+    float lob_vz = 430.0f;
+    float lob_gravity = 960.0f;
+    float lob_clearance_height = 22.0f;
+    float crossbar_height = 52.0f;
+
+    float player_tackle_speed = 560.0f;
+    float tackle_duration = 0.24f;
+    float tackle_cooldown = 0.55f;
+    float tackle_knockback_speed = 460.0f;
+    float tackle_stun_duration = 0.55f;
+
+    float turbo_speed_multiplier = 1.48f;
+    float turbo_drain_rate = 0.50f;
+    float turbo_regen_rate = 0.30f;
 
     float fence_slam_speed_threshold = 220.0f;
     float fence_stun_duration = 1.25f;
@@ -143,12 +165,20 @@ struct BallState {
     Vec2 pos{640.0f, 360.0f};
     Vec2 vel{0.0f, 0.0f};
     float radius = 10.0f;
+    float z = 0.0f;
+    float vz = 0.0f;
+
+    bool is_airborne() const noexcept { return z > 0.5f; }
 };
 
 struct PlayerInput {
     Vec2 move{0.0f, 0.0f};
-    bool kick = false;
+    bool pass_or_switch = false;
     bool tackle = false;
+    bool charge_shot = false;
+    bool shoot_release = false;
+    bool lob = false;
+    bool turbo = false;
 };
 
 struct PlayerState {
@@ -161,8 +191,14 @@ struct PlayerState {
     float radius = 16.0f;
     float stun_timer = 0.0f;
     float dive_cooldown = 0.0f;
+    float tackle_timer = 0.0f;
+    float tackle_cooldown = 0.0f;
+    float turbo_stamina = 1.0f;
+    float shot_charge = 0.0f;
+    bool is_using_turbo = false;
 
     bool is_stunned() const noexcept { return stun_timer > 0.0f; }
+    bool is_tackling() const noexcept { return tackle_timer > 0.0f; }
     bool is_goalie() const noexcept { return role == PlayerRole::Goalie; }
 };
 
@@ -178,6 +214,12 @@ struct StepResult {
     Team scored_by = Team::None;
     bool player_wall_stun = false;
     bool goalie_cleared = false;
+    bool pass_fired = false;
+    bool switched_player = false;
+    bool tackle_hit = false;
+    bool shot_fired = false;
+    bool charged_shot = false;
+    bool lob_fired = false;
 };
 
 class CagePitchSimulation {
@@ -224,20 +266,35 @@ public:
         ball_.pos = {config_.center_x(), config_.center_y()};
         ball_.vel = {0.0f, 0.0f};
         ball_.radius = config_.ball_radius;
+        ball_.z = 0.0f;
+        ball_.vz = 0.0f;
 
         const float cx = config_.center_x();
         const float cy = config_.center_y();
         const float r = config_.player_radius;
 
-        players_[0] = {0, Team::Left, PlayerRole::Outfielder, {cx - 140.0f, cy - 90.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, r, 0.0f, 0.0f};
-        players_[1] = {1, Team::Left, PlayerRole::Outfielder, {cx - 140.0f, cy + 90.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}, r, 0.0f, 0.0f};
-        players_[2] = {2, Team::Left, PlayerRole::Goalie, {config_.left + config_.goalie_crease_offset, cy}, {0.0f, 0.0f}, {1.0f, 0.0f}, r, 0.0f, 0.0f};
+        auto make_player = [r](uint8_t id, Team team, PlayerRole role, Vec2 pos, Vec2 facing) noexcept {
+            PlayerState p{};
+            p.id = id;
+            p.team = team;
+            p.role = role;
+            p.pos = pos;
+            p.facing = facing;
+            p.radius = r;
+            p.turbo_stamina = 1.0f;
+            return p;
+        };
 
-        players_[3] = {3, Team::Right, PlayerRole::Outfielder, {cx + 140.0f, cy - 90.0f}, {0.0f, 0.0f}, {-1.0f, 0.0f}, r, 0.0f, 0.0f};
-        players_[4] = {4, Team::Right, PlayerRole::Outfielder, {cx + 140.0f, cy + 90.0f}, {0.0f, 0.0f}, {-1.0f, 0.0f}, r, 0.0f, 0.0f};
-        players_[5] = {5, Team::Right, PlayerRole::Goalie, {config_.right - config_.goalie_crease_offset, cy}, {0.0f, 0.0f}, {-1.0f, 0.0f}, r, 0.0f, 0.0f};
+        players_[0] = make_player(0, Team::Left, PlayerRole::Outfielder, {cx - 140.0f, cy - 90.0f}, {1.0f, 0.0f});
+        players_[1] = make_player(1, Team::Left, PlayerRole::Outfielder, {cx - 140.0f, cy + 90.0f}, {1.0f, 0.0f});
+        players_[2] = make_player(2, Team::Left, PlayerRole::Goalie, {config_.left + config_.goalie_crease_offset, cy}, {1.0f, 0.0f});
+
+        players_[3] = make_player(3, Team::Right, PlayerRole::Outfielder, {cx + 140.0f, cy - 90.0f}, {-1.0f, 0.0f});
+        players_[4] = make_player(4, Team::Right, PlayerRole::Outfielder, {cx + 140.0f, cy + 90.0f}, {-1.0f, 0.0f});
+        players_[5] = make_player(5, Team::Right, PlayerRole::Goalie, {config_.right - config_.goalie_crease_offset, cy}, {-1.0f, 0.0f});
 
         wall_sparks_ = {};
+        prev_charge_shot_ = false;
     }
 
     void reset_match() noexcept {
@@ -254,8 +311,14 @@ public:
             return result;
         }
 
+        const bool shot_released = active_input.shoot_release || (prev_charge_shot_ && !active_input.charge_shot);
+
+        if (active_input.pass_or_switch) {
+            handle_pass_or_switch(result);
+        }
+
         update_players(dt, active_input, result);
-        resolve_player_collisions();
+        resolve_player_collisions(result);
 
         // Clamp speed before integration
         const float speed = length(ball_.vel);
@@ -263,10 +326,23 @@ public:
             ball_.vel *= (config_.max_ball_speed / speed);
         }
 
-        // Integrate position and apply turf drag
+        // Integrate position and apply turf drag (reduced while airborne)
         ball_.pos += ball_.vel * dt;
+        if (ball_.z > 0.0f || ball_.vz != 0.0f) {
+            ball_.z += ball_.vz * dt;
+            ball_.vz -= config_.lob_gravity * dt;
+            if (ball_.z <= 0.0f) {
+                ball_.z = 0.0f;
+                if (ball_.vz < -60.0f) {
+                    ball_.vz = -ball_.vz * 0.45f;
+                } else {
+                    ball_.vz = 0.0f;
+                }
+            }
+        }
         if (config_.ball_drag > 0.0f) {
-            const float damp = std::max(0.0f, 1.0f - config_.ball_drag * dt);
+            const float drag_scale = ball_.is_airborne() ? 0.35f : 1.0f;
+            const float damp = std::max(0.0f, 1.0f - config_.ball_drag * drag_scale * dt);
             ball_.vel *= damp;
         }
 
@@ -376,13 +452,55 @@ public:
         }
 
         if (result.scored_by == Team::None) {
-            resolve_player_ball_interactions(active_input, result);
+            resolve_player_ball_interactions(active_input, shot_released, result);
         }
 
+        prev_charge_shot_ = active_input.charge_shot;
         return result;
     }
 
 private:
+    size_t find_other_left_outfielder() const noexcept {
+        for (size_t i = 0; i < kPlayersPerTeam; ++i) {
+            if (i != active_left_index_ && !players_[i].is_goalie()) {
+                return i;
+            }
+        }
+        return active_left_index_;
+    }
+
+    void handle_pass_or_switch(StepResult& result) noexcept {
+        PlayerState& active = players_[active_left_index_];
+        const size_t teammate_idx = find_other_left_outfielder();
+        if (teammate_idx == active_left_index_) {
+            return;
+        }
+
+        const float dist_to_ball = length(ball_.pos - active.pos);
+        const float pass_reach = active.radius + ball_.radius + config_.kick_reach;
+        if (!active.is_stunned() && dist_to_ball <= pass_reach && ball_.z <= config_.lob_clearance_height) {
+            const PlayerState& teammate = players_[teammate_idx];
+            const Vec2 lead_target = teammate.pos + teammate.vel * 0.12f;
+            Vec2 dir = lead_target - ball_.pos;
+            const float len = length(dir);
+            if (len > 1e-4f) {
+                dir *= (1.0f / len);
+            } else {
+                dir = active.facing;
+            }
+
+            ball_.vel = dir * config_.pass_speed;
+            ball_.z = 0.0f;
+            ball_.vz = 0.0f;
+            ball_.pos = active.pos + dir * (active.radius + ball_.radius + 2.0f);
+            active.facing = dir;
+            active.shot_charge = 0.0f;
+            result.pass_fired = true;
+        }
+
+        active_left_index_ = teammate_idx;
+        result.switched_player = true;
+    }
     void apply_electric_wall_stun(PlayerState& p, WallSide side, Vec2 impact_pos,
                                   Vec2 inward_normal, StepResult& result) noexcept {
         p.stun_timer = config_.fence_stun_duration;
@@ -455,26 +573,61 @@ private:
             PlayerState& p = players_[i];
             p.stun_timer = std::max(0.0f, p.stun_timer - dt);
             p.dive_cooldown = std::max(0.0f, p.dive_cooldown - dt);
+            p.tackle_timer = std::max(0.0f, p.tackle_timer - dt);
+            p.tackle_cooldown = std::max(0.0f, p.tackle_cooldown - dt);
 
             bool actively_driven = false;
-            if (!p.is_stunned()) {
-                if (i == active_left_index_) {
-                    const float move_len = length(active_input.move);
+            if (p.is_stunned()) {
+                p.shot_charge = 0.0f;
+                p.is_using_turbo = false;
+                p.tackle_timer = 0.0f;
+            } else if (i == active_left_index_) {
+                const float move_len = length(active_input.move);
+                if (active_input.tackle && p.tackle_cooldown <= 0.0f) {
+                    if (move_len > 1e-4f) {
+                        p.facing = active_input.move * (1.0f / move_len);
+                    }
+                    p.vel = p.facing * config_.player_tackle_speed;
+                    p.tackle_timer = config_.tackle_duration;
+                    p.tackle_cooldown = config_.tackle_cooldown;
+                    p.shot_charge = 0.0f;
+                    p.is_using_turbo = false;
+                    actively_driven = true;
+                } else if (p.is_tackling()) {
+                    actively_driven = true;
+                } else {
+                    float speed_mult = 1.0f;
+                    if (active_input.turbo && move_len > 1e-4f && p.turbo_stamina > 0.0f) {
+                        speed_mult *= config_.turbo_speed_multiplier;
+                        p.turbo_stamina = std::max(0.0f, p.turbo_stamina - config_.turbo_drain_rate * dt);
+                        p.is_using_turbo = true;
+                    } else {
+                        p.is_using_turbo = false;
+                        if (!active_input.turbo) {
+                            p.turbo_stamina = std::min(1.0f, p.turbo_stamina + config_.turbo_regen_rate * dt);
+                        }
+                    }
+
+                    if (active_input.charge_shot) {
+                        p.shot_charge = std::min(1.0f, p.shot_charge + dt / config_.shot_charge_time);
+                        speed_mult *= config_.charge_move_multiplier;
+                    }
+
                     if (move_len > 1e-4f) {
                         const Vec2 dir = active_input.move * (1.0f / move_len);
                         const Vec2 clamped_move = (move_len > 1.0f) ? dir : active_input.move;
-                        p.vel = clamped_move * config_.player_speed;
+                        p.vel = clamped_move * (config_.player_speed * speed_mult);
                         p.facing = dir;
                         actively_driven = true;
                     }
-                    if (active_input.tackle) {
-                        p.vel = p.facing * config_.player_tackle_speed;
-                        actively_driven = true;
-                    }
-                } else if (p.is_goalie()) {
-                    update_goalie_ai(p);
-                    actively_driven = true;
                 }
+            } else if (p.is_goalie()) {
+                update_goalie_ai(p);
+                actively_driven = true;
+            } else {
+                p.is_using_turbo = false;
+                p.shot_charge = 0.0f;
+                p.turbo_stamina = std::min(1.0f, p.turbo_stamina + config_.turbo_regen_rate * dt);
             }
 
             p.pos += p.vel * dt;
@@ -526,7 +679,7 @@ private:
         }
     }
 
-    void resolve_player_collisions() noexcept {
+    void resolve_player_collisions(StepResult& result) noexcept {
         for (size_t i = 0; i < players_.size(); ++i) {
             for (size_t j = i + 1; j < players_.size(); ++j) {
                 PlayerState& a = players_[i];
@@ -547,17 +700,65 @@ private:
                         a.vel += impulse;
                         b.vel -= impulse;
                     }
+
+                    if (a.team != b.team) {
+                        if (a.is_tackling() && !b.is_stunned()) {
+                            b.vel = normal * config_.tackle_knockback_speed;
+                            b.stun_timer = std::max(b.stun_timer, config_.tackle_stun_duration);
+                            result.tackle_hit = true;
+                        }
+                        if (b.is_tackling() && !a.is_stunned()) {
+                            a.vel = normal * (-config_.tackle_knockback_speed);
+                            a.stun_timer = std::max(a.stun_timer, config_.tackle_stun_duration);
+                            result.tackle_hit = true;
+                        }
+                    }
                 }
             }
         }
     }
 
-    void resolve_player_ball_interactions(const PlayerInput& active_input, StepResult& result) noexcept {
+    void resolve_player_ball_interactions(const PlayerInput& active_input,
+                                          bool shot_released,
+                                          StepResult& result) noexcept {
         for (size_t i = 0; i < players_.size(); ++i) {
-            const PlayerState& p = players_[i];
+            PlayerState& p = players_[i];
+            if (p.is_goalie()) {
+                if (ball_.z > config_.crossbar_height) {
+                    continue;
+                }
+            } else if (ball_.z > config_.lob_clearance_height) {
+                continue;
+            }
+
             const Vec2 delta = ball_.pos - p.pos;
-            const float min_dist = p.radius + ball_.radius;
             const float dist_sq = dot(delta, delta);
+            const float min_dist = p.radius + ball_.radius;
+            const float kick_dist = min_dist + config_.kick_reach;
+
+            if (i == active_left_index_ && !p.is_stunned() && dist_sq <= kick_dist * kick_dist) {
+                if (shot_released) {
+                    const float charge = std::clamp(p.shot_charge, 0.0f, 1.0f);
+                    const float speed = config_.player_kick_speed +
+                        (config_.charged_shot_speed - config_.player_kick_speed) * charge;
+                    ball_.vel = p.facing * speed;
+                    ball_.z = 0.0f;
+                    ball_.vz = 0.0f;
+                    result.shot_fired = true;
+                    result.charged_shot = (charge >= config_.charged_shot_threshold);
+                    p.shot_charge = 0.0f;
+                    continue;
+                }
+                if (active_input.lob) {
+                    ball_.vel = p.facing * config_.lob_speed;
+                    ball_.z = std::max(ball_.z, 2.0f);
+                    ball_.vz = config_.lob_vz;
+                    result.lob_fired = true;
+                    p.shot_charge = 0.0f;
+                    continue;
+                }
+            }
+
             if (dist_sq < min_dist * min_dist) {
                 const float dist = std::sqrt(dist_sq);
                 const Vec2 normal = (dist > 1e-5f)
@@ -582,9 +783,9 @@ private:
                         clear_dir *= (1.0f / len);
                     }
                     ball_.vel = clear_dir * config_.goalie_clear_speed;
+                    ball_.z = 0.0f;
+                    ball_.vz = 0.0f;
                     result.goalie_cleared = true;
-                } else if (i == active_left_index_ && active_input.kick) {
-                    ball_.vel = p.facing * config_.player_kick_speed;
                 } else {
                     const float vn = dot(ball_.vel - p.vel, normal);
                     if (vn < 0.0f) {
@@ -593,6 +794,10 @@ private:
                     ball_.vel += p.vel * 0.35f;
                 }
             }
+        }
+
+        if (shot_released) {
+            players_[active_left_index_].shot_charge = 0.0f;
         }
     }
 
@@ -604,6 +809,7 @@ private:
     int score_left_ = 0;
     int score_right_ = 0;
     Team last_goal_team_ = Team::None;
+    bool prev_charge_shot_ = false;
 };
 
 }  // namespace strikers
