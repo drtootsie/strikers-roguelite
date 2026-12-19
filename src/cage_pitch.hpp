@@ -90,7 +90,7 @@ struct PitchConfig {
     float wall_restitution = 0.90f;
     float post_restitution = 0.85f;
     float ball_drag = 0.15f;
-    float max_ball_speed = 1100.0f;
+    float max_ball_speed = 1350.0f;
     bool auto_reset_on_goal = true;
 
     // 3v3 player & electric fence parameters
@@ -103,6 +103,19 @@ struct PitchConfig {
     float charged_shot_threshold = 0.65f;
     float charge_move_multiplier = 0.80f;
     float kick_reach = 18.0f;
+
+    // Mega-strike, skill-shot timing & curve parameters
+    float mega_charge_time = 0.55f;
+    float mega_strike_threshold = 0.40f;
+    float mega_strike_speed = 1240.0f;
+    float skill_sweet_spot_min = 0.70f;
+    float skill_sweet_spot_max = 0.94f;
+    float skill_perfect_speed_bonus = 100.0f;
+    float mega_goalie_stun_duration = 1.35f;
+    float mega_goalie_knockback_speed = 520.0f;
+    float mega_ball_lifetime = 2.0f;
+    float mega_ball_spread_rad = 0.18f;
+    float shot_curve_strength = 1.35f;
 
     // Pass, lob, slide tackle & turbo parameters
     float pass_speed = 620.0f;
@@ -167,8 +180,20 @@ struct BallState {
     float radius = 10.0f;
     float z = 0.0f;
     float vz = 0.0f;
+    float curve_spin = 0.0f;
+    bool is_mega_strike = false;
 
     bool is_airborne() const noexcept { return z > 0.5f; }
+};
+
+struct MegaBall {
+    Vec2 pos{0.0f, 0.0f};
+    Vec2 vel{0.0f, 0.0f};
+    float radius = 10.0f;
+    float curve_spin = 0.0f;
+    float ttl = 0.0f;
+    Team owner = Team::None;
+    bool active = false;
 };
 
 struct PlayerInput {
@@ -195,6 +220,7 @@ struct PlayerState {
     float tackle_cooldown = 0.0f;
     float turbo_stamina = 1.0f;
     float shot_charge = 0.0f;
+    float mega_charge = 0.0f;
     bool is_using_turbo = false;
 
     bool is_stunned() const noexcept { return stun_timer > 0.0f; }
@@ -219,6 +245,9 @@ struct StepResult {
     bool tackle_hit = false;
     bool shot_fired = false;
     bool charged_shot = false;
+    bool mega_strike_fired = false;
+    bool perfect_skill_shot = false;
+    bool goalie_knocked_back = false;
     bool lob_fired = false;
 };
 
@@ -226,6 +255,7 @@ class CagePitchSimulation {
 public:
     static constexpr size_t kPlayersPerTeam = 3;
     static constexpr size_t kTotalPlayers = 6;
+    static constexpr size_t kMaxMegaBalls = 3;
 
     explicit CagePitchSimulation(const PitchConfig& config = PitchConfig{}) noexcept
         : config_(config) {
@@ -249,6 +279,16 @@ public:
     }
 
     const std::array<WallSpark, 4>& wall_sparks() const noexcept { return wall_sparks_; }
+    const std::array<MegaBall, kMaxMegaBalls>& mega_balls() const noexcept { return mega_balls_; }
+    size_t active_mega_ball_count() const noexcept {
+        size_t count = 0;
+        for (const auto& mb : mega_balls_) {
+            if (mb.active) {
+                ++count;
+            }
+        }
+        return count;
+    }
     bool any_wall_spark_active() const noexcept {
         for (const auto& spark : wall_sparks_) {
             if (spark.timer > 0.0f) {
@@ -268,6 +308,9 @@ public:
         ball_.radius = config_.ball_radius;
         ball_.z = 0.0f;
         ball_.vz = 0.0f;
+        ball_.curve_spin = 0.0f;
+        ball_.is_mega_strike = false;
+        mega_balls_ = {};
 
         const float cx = config_.center_x();
         const float cy = config_.center_y();
@@ -317,8 +360,15 @@ public:
             handle_pass_or_switch(result);
         }
 
-        update_players(dt, active_input, result);
+        update_players(dt, active_input, shot_released, result);
         resolve_player_collisions(result);
+
+        // Apply Magnus curve spin if active
+        if (std::fabs(ball_.curve_spin) > 1e-4f && length(ball_.vel) > 40.0f) {
+            const Vec2 perp{-ball_.vel.y, ball_.vel.x};
+            ball_.vel += perp * (ball_.curve_spin * dt);
+            ball_.curve_spin *= std::max(0.0f, 1.0f - 0.8f * dt);
+        }
 
         // Clamp speed before integration
         const float speed = length(ball_.vel);
@@ -454,6 +504,9 @@ public:
         if (result.scored_by == Team::None) {
             resolve_player_ball_interactions(active_input, shot_released, result);
         }
+        if (result.scored_by == Team::None) {
+            step_mega_balls(dt, result);
+        }
 
         prev_charge_shot_ = active_input.charge_shot;
         return result;
@@ -492,9 +545,12 @@ private:
             ball_.vel = dir * config_.pass_speed;
             ball_.z = 0.0f;
             ball_.vz = 0.0f;
+            ball_.curve_spin = 0.0f;
+            ball_.is_mega_strike = false;
             ball_.pos = active.pos + dir * (active.radius + ball_.radius + 2.0f);
             active.facing = dir;
             active.shot_charge = 0.0f;
+            active.mega_charge = 0.0f;
             result.pass_fired = true;
         }
 
@@ -559,7 +615,7 @@ private:
         }
     }
 
-    void update_players(float dt, const PlayerInput& active_input, StepResult& result) noexcept {
+    void update_players(float dt, const PlayerInput& active_input, bool shot_released, StepResult& result) noexcept {
         for (auto& spark : wall_sparks_) {
             if (spark.timer > 0.0f) {
                 spark.timer = std::max(0.0f, spark.timer - dt);
@@ -579,6 +635,7 @@ private:
             bool actively_driven = false;
             if (p.is_stunned()) {
                 p.shot_charge = 0.0f;
+                p.mega_charge = 0.0f;
                 p.is_using_turbo = false;
                 p.tackle_timer = 0.0f;
             } else if (i == active_left_index_) {
@@ -591,6 +648,7 @@ private:
                     p.tackle_timer = config_.tackle_duration;
                     p.tackle_cooldown = config_.tackle_cooldown;
                     p.shot_charge = 0.0f;
+                    p.mega_charge = 0.0f;
                     p.is_using_turbo = false;
                     actively_driven = true;
                 } else if (p.is_tackling()) {
@@ -609,7 +667,11 @@ private:
                     }
 
                     if (active_input.charge_shot) {
-                        p.shot_charge = std::min(1.0f, p.shot_charge + dt / config_.shot_charge_time);
+                        if (p.shot_charge < 1.0f) {
+                            p.shot_charge = std::min(1.0f, p.shot_charge + dt / config_.shot_charge_time);
+                        } else {
+                            p.mega_charge = std::min(1.0f, p.mega_charge + dt / config_.mega_charge_time);
+                        }
                         speed_mult *= config_.charge_move_multiplier;
                     }
 
@@ -617,7 +679,9 @@ private:
                         const Vec2 dir = active_input.move * (1.0f / move_len);
                         const Vec2 clamped_move = (move_len > 1.0f) ? dir : active_input.move;
                         p.vel = clamped_move * (config_.player_speed * speed_mult);
-                        p.facing = dir;
+                        if (!(shot_released && p.shot_charge >= config_.charged_shot_threshold)) {
+                            p.facing = dir;
+                        }
                         actively_driven = true;
                     }
                 }
@@ -627,6 +691,7 @@ private:
             } else {
                 p.is_using_turbo = false;
                 p.shot_charge = 0.0f;
+                p.mega_charge = 0.0f;
                 p.turbo_stamina = std::min(1.0f, p.turbo_stamina + config_.turbo_regen_rate * dt);
             }
 
@@ -739,22 +804,60 @@ private:
             if (i == active_left_index_ && !p.is_stunned() && dist_sq <= kick_dist * kick_dist) {
                 if (shot_released) {
                     const float charge = std::clamp(p.shot_charge, 0.0f, 1.0f);
-                    const float speed = config_.player_kick_speed +
-                        (config_.charged_shot_speed - config_.player_kick_speed) * charge;
-                    ball_.vel = p.facing * speed;
-                    ball_.z = 0.0f;
-                    ball_.vz = 0.0f;
-                    result.shot_fired = true;
-                    result.charged_shot = (charge >= config_.charged_shot_threshold);
+                    const float mega = std::clamp(p.mega_charge, 0.0f, 1.0f);
+                    const bool is_mega = (charge >= 0.99f && mega >= config_.mega_strike_threshold);
+                    const bool is_perfect = is_mega &&
+                        (mega >= config_.skill_sweet_spot_min && mega <= config_.skill_sweet_spot_max);
+
+                    Vec2 shot_dir = p.facing;
+                    const float dir_len = length(shot_dir);
+                    shot_dir = (dir_len > 1e-5f) ? (shot_dir * (1.0f / dir_len)) : Vec2{1.0f, 0.0f};
+
+                    float curve_spin = 0.0f;
+                    const float move_len = length(active_input.move);
+                    if (move_len > 1e-4f && charge >= config_.charged_shot_threshold) {
+                        const Vec2 move_dir = active_input.move * (1.0f / move_len);
+                        const float cross = shot_dir.x * move_dir.y - shot_dir.y * move_dir.x;
+                        curve_spin = cross * config_.shot_curve_strength;
+                    }
+
+                    if (is_mega) {
+                        const float speed = config_.mega_strike_speed +
+                            (is_perfect ? config_.skill_perfect_speed_bonus : 0.0f);
+                        ball_.vel = shot_dir * speed;
+                        ball_.z = 0.0f;
+                        ball_.vz = 0.0f;
+                        ball_.curve_spin = curve_spin;
+                        ball_.is_mega_strike = true;
+                        spawn_mega_balls(p.team, ball_.pos, shot_dir, speed * 0.95f, curve_spin, is_perfect);
+                        result.shot_fired = true;
+                        result.charged_shot = true;
+                        result.mega_strike_fired = true;
+                        result.perfect_skill_shot = is_perfect;
+                    } else {
+                        const float speed = config_.player_kick_speed +
+                            (config_.charged_shot_speed - config_.player_kick_speed) * charge;
+                        ball_.vel = shot_dir * speed;
+                        ball_.z = 0.0f;
+                        ball_.vz = 0.0f;
+                        ball_.curve_spin = curve_spin;
+                        ball_.is_mega_strike = false;
+                        result.shot_fired = true;
+                        result.charged_shot = (charge >= config_.charged_shot_threshold);
+                    }
                     p.shot_charge = 0.0f;
+                    p.mega_charge = 0.0f;
                     continue;
                 }
                 if (active_input.lob) {
                     ball_.vel = p.facing * config_.lob_speed;
                     ball_.z = std::max(ball_.z, 2.0f);
                     ball_.vz = config_.lob_vz;
+                    ball_.curve_spin = 0.0f;
+                    ball_.is_mega_strike = false;
                     result.lob_fired = true;
                     p.shot_charge = 0.0f;
+                    p.mega_charge = 0.0f;
                     continue;
                 }
             }
@@ -775,17 +878,31 @@ private:
                 }
 
                 if (p.is_goalie()) {
-                    const float clear_x = (p.team == Team::Left) ? 1.0f : -1.0f;
-                    const float clear_y = std::clamp(normal.y * 0.5f, -0.45f, 0.45f);
-                    Vec2 clear_dir{clear_x, clear_y};
-                    const float len = length(clear_dir);
-                    if (len > 1e-5f) {
-                        clear_dir *= (1.0f / len);
+                    if (ball_.is_mega_strike) {
+                        const float bspeed = length(ball_.vel);
+                        const Vec2 impact_dir = (bspeed > 1e-4f) ? (ball_.vel * (1.0f / bspeed)) : (normal * -1.0f);
+                        p.stun_timer = config_.mega_goalie_stun_duration;
+                        p.vel = impact_dir * config_.mega_goalie_knockback_speed;
+                        ball_.is_mega_strike = false;
+                        ball_.curve_spin = 0.0f;
+                        ball_.vel = normal * (config_.goalie_clear_speed * 0.45f);
+                        ball_.z = 0.0f;
+                        ball_.vz = 0.0f;
+                        result.goalie_knocked_back = true;
+                    } else {
+                        const float clear_x = (p.team == Team::Left) ? 1.0f : -1.0f;
+                        const float clear_y = std::clamp(normal.y * 0.5f, -0.45f, 0.45f);
+                        Vec2 clear_dir{clear_x, clear_y};
+                        const float len = length(clear_dir);
+                        if (len > 1e-5f) {
+                            clear_dir *= (1.0f / len);
+                        }
+                        ball_.vel = clear_dir * config_.goalie_clear_speed;
+                        ball_.z = 0.0f;
+                        ball_.vz = 0.0f;
+                        ball_.curve_spin = 0.0f;
+                        result.goalie_cleared = true;
                     }
-                    ball_.vel = clear_dir * config_.goalie_clear_speed;
-                    ball_.z = 0.0f;
-                    ball_.vz = 0.0f;
-                    result.goalie_cleared = true;
                 } else {
                     const float vn = dot(ball_.vel - p.vel, normal);
                     if (vn < 0.0f) {
@@ -798,11 +915,128 @@ private:
 
         if (shot_released) {
             players_[active_left_index_].shot_charge = 0.0f;
+            players_[active_left_index_].mega_charge = 0.0f;
+        }
+    }
+
+    void spawn_mega_balls(Team owner, Vec2 origin, Vec2 dir, float speed,
+                          float curve_spin, bool is_perfect) noexcept {
+        const float spread = config_.mega_ball_spread_rad;
+        const std::array<float, kMaxMegaBalls> angles{-spread, spread, -spread * 1.7f};
+        const size_t count = is_perfect ? 3 : 2;
+        mega_balls_ = {};
+        for (size_t i = 0; i < count; ++i) {
+            const float a = angles[i];
+            const float c = std::cos(a);
+            const float s = std::sin(a);
+            const Vec2 rot_dir{dir.x * c - dir.y * s, dir.x * s + dir.y * c};
+            MegaBall& mb = mega_balls_[i];
+            mb.pos = origin + rot_dir * 4.0f;
+            mb.vel = rot_dir * speed;
+            mb.radius = config_.ball_radius * 0.9f;
+            mb.curve_spin = curve_spin;
+            mb.ttl = config_.mega_ball_lifetime;
+            mb.owner = owner;
+            mb.active = true;
+        }
+    }
+
+    void step_mega_balls(float dt, StepResult& result) noexcept {
+        for (auto& mb : mega_balls_) {
+            if (!mb.active) {
+                continue;
+            }
+            mb.ttl -= dt;
+            if (mb.ttl <= 0.0f) {
+                mb.active = false;
+                continue;
+            }
+
+            if (std::fabs(mb.curve_spin) > 1e-4f && length(mb.vel) > 40.0f) {
+                const Vec2 perp{-mb.vel.y, mb.vel.x};
+                mb.vel += perp * (mb.curve_spin * dt);
+                mb.curve_spin *= std::max(0.0f, 1.0f - 0.8f * dt);
+            }
+
+            mb.pos += mb.vel * dt;
+
+            if (mb.pos.y - mb.radius < config_.top) {
+                mb.pos.y = config_.top + mb.radius;
+                if (mb.vel.y < 0.0f) {
+                    mb.vel.y = -mb.vel.y * config_.wall_restitution;
+                }
+            } else if (mb.pos.y + mb.radius > config_.bottom) {
+                mb.pos.y = config_.bottom - mb.radius;
+                if (mb.vel.y > 0.0f) {
+                    mb.vel.y = -mb.vel.y * config_.wall_restitution;
+                }
+            }
+
+            const bool in_goal_mouth_y =
+                (mb.pos.y >= config_.goal_top) && (mb.pos.y <= config_.goal_bottom);
+            if (!in_goal_mouth_y) {
+                if (mb.pos.x - mb.radius < config_.left) {
+                    mb.pos.x = config_.left + mb.radius;
+                    if (mb.vel.x < 0.0f) {
+                        mb.vel.x = -mb.vel.x * config_.wall_restitution;
+                    }
+                } else if (mb.pos.x + mb.radius > config_.right) {
+                    mb.pos.x = config_.right - mb.radius;
+                    if (mb.vel.x > 0.0f) {
+                        mb.vel.x = -mb.vel.x * config_.wall_restitution;
+                    }
+                }
+            } else {
+                if (mb.pos.x + mb.radius <= config_.left) {
+                    ++score_right_;
+                    last_goal_team_ = Team::Right;
+                    result.scored_by = Team::Right;
+                    if (config_.auto_reset_on_goal) {
+                        reset_kickoff();
+                    } else {
+                        mb.active = false;
+                    }
+                    return;
+                }
+                if (mb.pos.x - mb.radius >= config_.right) {
+                    ++score_left_;
+                    last_goal_team_ = Team::Left;
+                    result.scored_by = Team::Left;
+                    if (config_.auto_reset_on_goal) {
+                        reset_kickoff();
+                    } else {
+                        mb.active = false;
+                    }
+                    return;
+                }
+            }
+
+            for (auto& p : players_) {
+                if (!p.is_goalie() || p.team == mb.owner) {
+                    continue;
+                }
+                const Vec2 delta = mb.pos - p.pos;
+                const float min_dist = p.radius + mb.radius;
+                if (dot(delta, delta) < min_dist * min_dist) {
+                    mb.active = false;
+                    if (!p.is_stunned()) {
+                        const float mspeed = length(mb.vel);
+                        const Vec2 impact_dir = (mspeed > 1e-4f)
+                            ? (mb.vel * (1.0f / mspeed))
+                            : Vec2{(p.team == Team::Right) ? 1.0f : -1.0f, 0.0f};
+                        p.stun_timer = config_.mega_goalie_stun_duration;
+                        p.vel = impact_dir * config_.mega_goalie_knockback_speed;
+                        result.goalie_knocked_back = true;
+                    }
+                    break;
+                }
+            }
         }
     }
 
     PitchConfig config_{};
     BallState ball_{};
+    std::array<MegaBall, kMaxMegaBalls> mega_balls_{};
     std::array<PlayerState, kTotalPlayers> players_{};
     std::array<WallSpark, 4> wall_sparks_{};
     size_t active_left_index_ = 0;

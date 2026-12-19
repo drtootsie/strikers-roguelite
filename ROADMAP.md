@@ -5,7 +5,7 @@ Inspired by *Mario Strikers* and *Tape to Tape*.
 ## 1. Core 3v3 Electrified Cage Soccer
 - [x] **Electrified Cage Pitch & Goals:** Ricochet walls, penalty-free wall slams (electric shock stun), and AI Goalie dive/clear logic.
 - [x] **Pass, Lob, Slide Tackle & Turbo:** Left Stick movement, `A` pass/switch, `B` slide tackle/body check, `X` charged shot, `RB` turbo.
-- [ ] **Charged Mega-Strikes:** Hold shoot for multi-ball super shots that knock the goalie back.
+- [x] **Charged Mega-Strikes:** Hold shoot for multi-ball super shots that knock the goalie back.
 - [ ] **On-Pitch Power-Up Crates:** *Freeze Field*, *Speed Boots*, *Shockwave*, *Giant Ball*.
 
 ## 2. Roguelite Run & Meta-Progression
