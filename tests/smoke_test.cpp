@@ -1,6 +1,7 @@
 #include "cage_pitch.hpp"
 #include "meta_progression.hpp"
 #include "tournament.hpp"
+#include "xbox_cert.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -964,6 +965,69 @@ void test_powerup_auto_spawn_and_tackle_cooldown() {
     assert(!sim.player(0).is_tackling());
 }
 
+void test_xbox_cert_safe_zones_controller_and_lifecycle() {
+    // 1. 10-foot TV 90% safe zone (64..1216, 36..684 on 1280x720)
+    const auto bounds = strikers::tv_safe_bounds();
+    assert(bounds.x == strikers::kTvSafeMarginX);
+    assert(bounds.y == strikers::kTvSafeMarginY);
+    assert(bounds.w == 1280 - 2 * 64);
+    assert(bounds.h == 720 - 2 * 36);
+
+    assert(!strikers::is_within_tv_safe_zone(60, 24, 140, 14));
+    assert(strikers::is_within_tv_safe_zone(64, 36, 140, 14));
+    assert(strikers::is_within_tv_safe_zone(1090, 38, 118, 14));
+    assert(!strikers::is_within_tv_safe_zone(1200, 38, 40, 14));
+
+    const auto clamped = strikers::clamp_to_tv_safe_zone(10, 12, 200, 40);
+    assert(clamped.x == 64);
+    assert(clamped.y == 36);
+    assert(strikers::is_within_tv_safe_zone(clamped.x, clamped.y, clamped.w, clamped.h));
+
+    // 2. Controller disconnect prompt state machine
+    strikers::XboxCertRuntime runtime{};
+    assert(!runtime.should_pause_simulation());
+    runtime.controller.on_controller_disconnected();  // No controller ever connected -> no false prompt
+    assert(!runtime.controller.is_prompt_active());
+    assert(!runtime.should_pause_simulation());
+
+    runtime.controller.on_controller_connected();
+    assert(runtime.controller.has_active_controller());
+    assert(!runtime.controller.is_prompt_active());
+
+    runtime.controller.on_controller_disconnected();
+    assert(!runtime.controller.has_active_controller());
+    assert(runtime.controller.is_prompt_active());
+    assert(runtime.should_pause_simulation());
+
+    runtime.controller.on_controller_connected();
+    assert(!runtime.controller.is_prompt_active());
+    assert(!runtime.should_pause_simulation());
+
+    runtime.controller.on_controller_disconnected();
+    assert(runtime.controller.is_prompt_active());
+    runtime.controller.dismiss_prompt_with_keyboard();
+    assert(!runtime.controller.is_prompt_active());
+
+    // 3. Suspend/resume state saving lifecycle
+    runtime.lifecycle.on_will_enter_background();
+    assert(runtime.lifecycle.is_suspended());
+    assert(runtime.should_pause_simulation());
+    assert(runtime.lifecycle.consume_save_requested());
+    assert(!runtime.lifecycle.consume_save_requested());
+
+    runtime.lifecycle.on_did_enter_foreground();
+    assert(!runtime.lifecycle.is_suspended());
+    assert(!runtime.should_pause_simulation());
+
+    runtime.lifecycle.on_terminating();
+    assert(runtime.lifecycle.consume_save_requested());
+
+    // 4. Xbox certification readiness checklist
+    const auto checklist = strikers::default_xbox_cert_checklist();
+    assert(checklist.size() == 6);
+    assert(strikers::count_verified_cert_gates(checklist) == 4);
+}
+
 }  // namespace
 
 int main() {
@@ -990,5 +1054,6 @@ int main() {
     test_unlockable_captains_dynamo_and_valkyrie_hyper_strikes();
     test_locker_room_shop_achievements_toasts_and_persistence();
     test_powerup_auto_spawn_and_tackle_cooldown();
+    test_xbox_cert_safe_zones_controller_and_lifecycle();
     return 0;
 }
