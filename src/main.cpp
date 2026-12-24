@@ -799,10 +799,10 @@ void draw_toast_popup(SDL_Renderer* renderer, const strikers::ToastNotification*
         ar = 244; ag = 63; ab = 94;
     }
 
-    const int box_w = 520;
+    const int box_w = 480;
     const int box_h = 66;
-    const int box_x = 640 - box_w / 2;
-    const int box_y = 44;
+    const int box_x = 1280 - box_w - 24;
+    const int box_y = 48;
     SDL_Rect box{box_x, box_y, box_w, box_h};
     SDL_SetRenderDrawColor(renderer, 15, 23, 42, 245);
     SDL_RenderFillRect(renderer, &box);
@@ -972,14 +972,20 @@ int main(int argc, char* argv[]) {
     }
 
     std::string save_file_path;
+    std::string legacy_cfg_path;
     if (char* pref_dir = SDL_GetPrefPath("drtootsie", "StrikersRoguelite")) {
-        save_file_path = std::string(pref_dir) + "strikers_save.cfg";
+        save_file_path = std::string(pref_dir) + "strikers_save.json";
+        legacy_cfg_path = std::string(pref_dir) + "strikers_save.cfg";
         SDL_free(pref_dir);
     }
 
     strikers::MetaProgression meta{};
     if (!save_file_path.empty()) {
-        meta.load_from_file(save_file_path);
+        if (!meta.load_from_file(save_file_path) && !legacy_cfg_path.empty()) {
+            if (meta.load_from_file(legacy_cfg_path)) {
+                meta.save_to_file(save_file_path);
+            }
+        }
     }
 
     SDL_Window* window = SDL_CreateWindow(

@@ -905,9 +905,19 @@ void test_locker_room_shop_achievements_toasts_and_persistence() {
     assert(meta.cycle_unlocked_pitch(1) == strikers::PitchTheme::NeonCage);
     assert(meta.cycle_unlocked_pitch(1) == strikers::PitchTheme::CyberGrid);
 
-    // Persist to disk and reload in a fresh MetaProgression instance
+    // Verify serialized output is valid JSON containing achievement string keys
+    const std::string serialized = meta.serialize();
+    assert(!serialized.empty() && serialized.front() == '{');
+    assert(serialized.find("\"unlocked_achievements\"") != std::string::npos);
+    assert(serialized.find("\"first_strike\"") != std::string::npos);
+    assert(serialized.find("\"mega_overdrive\"") != std::string::npos);
+    assert(serialized.find("\"sweet_spot_sniper\"") != std::string::npos);
+    assert(serialized.find("\"high_voltage\"") != std::string::npos);
+    assert(serialized.find("\"supply_drop\"") != std::string::npos);
+
+    // Persist JSON to disk and reload in a fresh MetaProgression instance
     const std::filesystem::path temp_path =
-        std::filesystem::temp_directory_path() / "strikers_roguelite_meta_test.cfg";
+        std::filesystem::temp_directory_path() / "strikers_roguelite_meta_test.json";
     assert(meta.save_to_file(temp_path.string()));
 
     strikers::MetaProgression reloaded{};
@@ -924,7 +934,23 @@ void test_locker_room_shop_achievements_toasts_and_persistence() {
     assert(reloaded.is_pitch_unlocked(strikers::PitchTheme::CyberGrid));
     assert(reloaded.unlocked_achievement_count() == strikers::kAchievementCount);
 
-    // Corrupted/locked selection in save falls back safely to unlocked starter
+    // Malformed JSON returns false and resets safely
+    strikers::MetaProgression bad_json{};
+    assert(!bad_json.deserialize("{not valid json"));
+    assert(bad_json.coins() == 0);
+    assert(bad_json.unlocked_achievement_count() == 0);
+
+    // Partial JSON with unknown keys and locked selection falls back safely
+    strikers::MetaProgression json_fallback{};
+    assert(json_fallback.deserialize(
+        R"({"version":1,"coins":40,"extra_field":[1,2],"selected_captain":5,"unlocked_captains":[0],"unlocked_achievements":["first_strike","supply_drop"]})"));
+    assert(json_fallback.coins() == 40);
+    assert(json_fallback.selected_captain() == strikers::CaptainType::Striker);
+    assert(json_fallback.is_achievement_unlocked(strikers::AchievementId::FirstStrike));
+    assert(json_fallback.is_achievement_unlocked(strikers::AchievementId::SupplyDrop));
+    assert(json_fallback.unlocked_achievement_count() == 2);
+
+    // Legacy .cfg format still loads for migration & backward compatibility
     strikers::MetaProgression fallback{};
     assert(fallback.deserialize("coins=25\nselected_captain=5\nselected_pitch=3\nunlocked_captains=0\nunlocked_pitches=0\n"));
     assert(fallback.coins() == 25);

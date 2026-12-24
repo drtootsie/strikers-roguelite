@@ -96,6 +96,7 @@ static constexpr size_t kAchievementCount = 8;
 /** Metadata and coin reward for a persistent achievement. */
 struct AchievementProfile {
     AchievementId id = AchievementId::FirstStrike;
+    const char* key = "first_strike";
     const char* title = "FIRST STRIKE";
     const char* description = "SCORE A GOAL";
     uint32_t coin_reward = 15;
@@ -104,21 +105,21 @@ struct AchievementProfile {
 constexpr AchievementProfile get_achievement_profile(AchievementId id) noexcept {
     switch (id) {
         case AchievementId::FirstStrike:
-            return {AchievementId::FirstStrike, "FIRST STRIKE", "SCORE A GOAL", 15};
+            return {AchievementId::FirstStrike, "first_strike", "FIRST STRIKE", "SCORE A GOAL", 15};
         case AchievementId::MegaOverdrive:
-            return {AchievementId::MegaOverdrive, "MEGA OVERDRIVE", "FIRE A MEGA STRIKE", 15};
+            return {AchievementId::MegaOverdrive, "mega_overdrive", "MEGA OVERDRIVE", "FIRE A MEGA STRIKE", 15};
         case AchievementId::SweetSpotSniper:
-            return {AchievementId::SweetSpotSniper, "SWEET SPOT SNIPER", "PERFECT SKILL SHOT", 25};
+            return {AchievementId::SweetSpotSniper, "sweet_spot_sniper", "SWEET SPOT SNIPER", "PERFECT SKILL SHOT", 25};
         case AchievementId::HighVoltage:
-            return {AchievementId::HighVoltage, "HIGH VOLTAGE", "WALL SLAM OR CHAIN STUN", 15};
+            return {AchievementId::HighVoltage, "high_voltage", "HIGH VOLTAGE", "WALL SLAM OR CHAIN STUN", 15};
         case AchievementId::SupplyDrop:
-            return {AchievementId::SupplyDrop, "SUPPLY DROP", "GRAB POWER-UP CRATE", 15};
+            return {AchievementId::SupplyDrop, "supply_drop", "SUPPLY DROP", "GRAB POWER-UP CRATE", 15};
         case AchievementId::RelicHunter:
-            return {AchievementId::RelicHunter, "RELIC HUNTER", "DRAFT A TOURNEY RELIC", 20};
+            return {AchievementId::RelicHunter, "relic_hunter", "RELIC HUNTER", "DRAFT A TOURNEY RELIC", 20};
         case AchievementId::IronSlayer:
-            return {AchievementId::IronSlayer, "IRON SLAYER", "DEFEAT IRON STRIKERS", 50};
+            return {AchievementId::IronSlayer, "iron_slayer", "IRON SLAYER", "DEFEAT IRON STRIKERS", 50};
         case AchievementId::LockerRoomVIP:
-            return {AchievementId::LockerRoomVIP, "LOCKER ROOM VIP", "BUY A SHOP UNLOCK", 25};
+            return {AchievementId::LockerRoomVIP, "locker_room_vip", "LOCKER ROOM VIP", "BUY A SHOP UNLOCK", 25};
     }
     return {};
 }
@@ -432,80 +433,67 @@ public:
 
     std::string serialize() const {
         std::ostringstream out;
-        out << "version=" << kSaveVersion << "\n";
-        out << "coins=" << coins_ << "\n";
-        out << "total_goals=" << total_goals_ << "\n";
-        out << "total_wins=" << total_wins_ << "\n";
-        out << "championships=" << championships_ << "\n";
-        out << "selected_captain=" << static_cast<unsigned>(selected_captain_) << "\n";
-        out << "selected_pitch=" << static_cast<unsigned>(selected_pitch_) << "\n";
-        out << "unlocked_captains=" << pack_mask(unlocked_captains_) << "\n";
-        out << "unlocked_pitches=" << pack_mask(unlocked_pitches_) << "\n";
-        out << "unlocked_achievements=" << pack_mask(unlocked_achievements_) << "\n";
+        out << "{\n";
+        out << "  \"version\": " << kSaveVersion << ",\n";
+        out << "  \"coins\": " << coins_ << ",\n";
+        out << "  \"total_goals\": " << total_goals_ << ",\n";
+        out << "  \"total_wins\": " << total_wins_ << ",\n";
+        out << "  \"championships\": " << championships_ << ",\n";
+        out << "  \"selected_captain\": " << static_cast<unsigned>(selected_captain_) << ",\n";
+        out << "  \"selected_pitch\": " << static_cast<unsigned>(selected_pitch_) << ",\n";
+
+        out << "  \"unlocked_captains\": [";
+        bool first = true;
+        for (size_t i = 0; i < kCaptainCount; ++i) {
+            if (unlocked_captains_[i]) {
+                if (!first) {
+                    out << ", ";
+                }
+                out << i;
+                first = false;
+            }
+        }
+        out << "],\n";
+
+        out << "  \"unlocked_pitches\": [";
+        first = true;
+        for (size_t i = 0; i < kPitchThemeCount; ++i) {
+            if (unlocked_pitches_[i]) {
+                if (!first) {
+                    out << ", ";
+                }
+                out << i;
+                first = false;
+            }
+        }
+        out << "],\n";
+
+        out << "  \"unlocked_achievements\": [";
+        first = true;
+        for (size_t i = 0; i < kAchievementCount; ++i) {
+            if (unlocked_achievements_[i]) {
+                if (!first) {
+                    out << ", ";
+                }
+                const auto prof = get_achievement_profile(static_cast<AchievementId>(i));
+                out << "\"" << prof.key << "\"";
+                first = false;
+            }
+        }
+        out << "]\n";
+        out << "}\n";
         return out.str();
     }
 
     bool deserialize(std::string_view data) noexcept {
         reset_defaults();
-        bool parsed_any = false;
-        size_t pos = 0;
-        while (pos < data.size()) {
-            const size_t nl = data.find('\n', pos);
-            std::string_view line = (nl == std::string_view::npos)
-                ? data.substr(pos)
-                : data.substr(pos, nl - pos);
-            pos = (nl == std::string_view::npos) ? data.size() : nl + 1;
-
-            if (!line.empty() && line.back() == '\r') {
-                line.remove_suffix(1);
-            }
-            const size_t eq = line.find('=');
-            if (eq == std::string_view::npos) {
-                continue;
-            }
-            const std::string_view key = trim_ws(line.substr(0, eq));
-            const std::string_view val = trim_ws(line.substr(eq + 1));
-
-            uint32_t num = 0;
-            if (!parse_u32(val, num)) {
-                continue;
-            }
-
-            if (key == "coins") {
-                coins_ = num;
-                parsed_any = true;
-            } else if (key == "total_goals") {
-                total_goals_ = num;
-                parsed_any = true;
-            } else if (key == "total_wins") {
-                total_wins_ = num;
-                parsed_any = true;
-            } else if (key == "championships") {
-                championships_ = num;
-                parsed_any = true;
-            } else if (key == "selected_captain") {
-                if (num < kCaptainCount) {
-                    selected_captain_ = static_cast<CaptainType>(num);
-                }
-                parsed_any = true;
-            } else if (key == "selected_pitch") {
-                if (num < kPitchThemeCount) {
-                    selected_pitch_ = static_cast<PitchTheme>(num);
-                }
-                parsed_any = true;
-            } else if (key == "unlocked_captains") {
-                unpack_mask(num, unlocked_captains_);
-                parsed_any = true;
-            } else if (key == "unlocked_pitches") {
-                unpack_mask(num, unlocked_pitches_);
-                parsed_any = true;
-            } else if (key == "unlocked_achievements") {
-                unpack_mask(num, unlocked_achievements_);
-                parsed_any = true;
-            } else if (key == "version") {
-                parsed_any = true;
-            }
+        const std::string_view trimmed = trim_all_ws(data);
+        if (trimmed.empty()) {
+            return false;
         }
+        const bool parsed_any = (trimmed.front() == '{')
+            ? deserialize_json(trimmed)
+            : deserialize_legacy_cfg(data);
 
         ensure_starter_unlocks();
         if (!is_captain_unlocked(selected_captain_)) {
@@ -577,6 +565,10 @@ private:
         }
     }
 
+    static bool is_ws(char c) noexcept {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
     static std::string_view trim_ws(std::string_view sv) noexcept {
         while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
             sv.remove_prefix(1);
@@ -585,6 +577,383 @@ private:
             sv.remove_suffix(1);
         }
         return sv;
+    }
+
+    static std::string_view trim_all_ws(std::string_view sv) noexcept {
+        while (!sv.empty() && is_ws(sv.front())) {
+            sv.remove_prefix(1);
+        }
+        while (!sv.empty() && is_ws(sv.back())) {
+            sv.remove_suffix(1);
+        }
+        return sv;
+    }
+
+    static void skip_ws(std::string_view data, size_t& pos) noexcept {
+        while (pos < data.size() && is_ws(data[pos])) {
+            ++pos;
+        }
+    }
+
+    static bool parse_json_string(std::string_view data, size_t& pos, std::string_view& out) noexcept {
+        skip_ws(data, pos);
+        if (pos >= data.size() || data[pos] != '"') {
+            return false;
+        }
+        ++pos;
+        const size_t start = pos;
+        while (pos < data.size()) {
+            const char c = data[pos];
+            if (c == '\\') {
+                pos += 2;
+                continue;
+            }
+            if (c == '"') {
+                out = data.substr(start, pos - start);
+                ++pos;
+                return true;
+            }
+            ++pos;
+        }
+        return false;
+    }
+
+    static bool parse_json_u32(std::string_view data, size_t& pos, uint32_t& out) noexcept {
+        skip_ws(data, pos);
+        const size_t start = pos;
+        while (pos < data.size() && data[pos] >= '0' && data[pos] <= '9') {
+            ++pos;
+        }
+        if (pos == start) {
+            return false;
+        }
+        return parse_u32(data.substr(start, pos - start), out);
+    }
+
+    static bool skip_json_value(std::string_view data, size_t& pos) noexcept {
+        skip_ws(data, pos);
+        if (pos >= data.size()) {
+            return false;
+        }
+        const char c = data[pos];
+        if (c == '"') {
+            std::string_view dummy;
+            return parse_json_string(data, pos, dummy);
+        }
+        if (c == '{' || c == '[') {
+            const char open = c;
+            const char close = (c == '{') ? '}' : ']';
+            int depth = 0;
+            while (pos < data.size()) {
+                if (data[pos] == '"') {
+                    std::string_view dummy;
+                    if (!parse_json_string(data, pos, dummy)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (data[pos] == open) {
+                    ++depth;
+                } else if (data[pos] == close) {
+                    --depth;
+                    ++pos;
+                    if (depth == 0) {
+                        return true;
+                    }
+                    continue;
+                }
+                ++pos;
+            }
+            return false;
+        }
+        const size_t start = pos;
+        while (pos < data.size() && data[pos] != ',' && data[pos] != '}' &&
+               data[pos] != ']' && !is_ws(data[pos])) {
+            ++pos;
+        }
+        return pos > start;
+    }
+
+    template <size_t N>
+    static bool parse_json_index_array(std::string_view data, size_t& pos, std::array<bool, N>& flags) noexcept {
+        skip_ws(data, pos);
+        if (pos < data.size() && data[pos] >= '0' && data[pos] <= '9') {
+            uint32_t mask = 0;
+            if (!parse_json_u32(data, pos, mask)) {
+                return false;
+            }
+            unpack_mask(mask, flags);
+            return true;
+        }
+        if (pos >= data.size() || data[pos] != '[') {
+            return false;
+        }
+        ++pos;
+        flags.fill(false);
+        skip_ws(data, pos);
+        if (pos < data.size() && data[pos] == ']') {
+            ++pos;
+            return true;
+        }
+        while (pos < data.size()) {
+            uint32_t idx = 0;
+            if (!parse_json_u32(data, pos, idx)) {
+                return false;
+            }
+            if (idx < N) {
+                flags[idx] = true;
+            }
+            skip_ws(data, pos);
+            if (pos < data.size() && data[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            if (pos < data.size() && data[pos] == ']') {
+                ++pos;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    bool parse_json_achievements(std::string_view data, size_t& pos) noexcept {
+        skip_ws(data, pos);
+        if (pos < data.size() && data[pos] >= '0' && data[pos] <= '9') {
+            uint32_t mask = 0;
+            if (!parse_json_u32(data, pos, mask)) {
+                return false;
+            }
+            unpack_mask(mask, unlocked_achievements_);
+            return true;
+        }
+        if (pos >= data.size() || data[pos] != '[') {
+            return false;
+        }
+        ++pos;
+        unlocked_achievements_.fill(false);
+        skip_ws(data, pos);
+        if (pos < data.size() && data[pos] == ']') {
+            ++pos;
+            return true;
+        }
+        while (pos < data.size()) {
+            skip_ws(data, pos);
+            if (pos < data.size() && data[pos] == '"') {
+                std::string_view key_sv;
+                if (!parse_json_string(data, pos, key_sv)) {
+                    return false;
+                }
+                for (size_t i = 0; i < kAchievementCount; ++i) {
+                    const auto prof = get_achievement_profile(static_cast<AchievementId>(i));
+                    if (key_sv == prof.key) {
+                        unlocked_achievements_[i] = true;
+                        break;
+                    }
+                }
+            } else {
+                uint32_t idx = 0;
+                if (!parse_json_u32(data, pos, idx)) {
+                    return false;
+                }
+                if (idx < kAchievementCount) {
+                    unlocked_achievements_[idx] = true;
+                }
+            }
+            skip_ws(data, pos);
+            if (pos < data.size() && data[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            if (pos < data.size() && data[pos] == ']') {
+                ++pos;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    bool deserialize_json(std::string_view data) noexcept {
+        size_t pos = 0;
+        skip_ws(data, pos);
+        if (pos >= data.size() || data[pos] != '{') {
+            return false;
+        }
+        ++pos;
+        skip_ws(data, pos);
+        if (pos < data.size() && data[pos] == '}') {
+            return false;
+        }
+
+        bool parsed_any = false;
+        while (pos < data.size()) {
+            std::string_view key;
+            if (!parse_json_string(data, pos, key)) {
+                reset_defaults();
+                return false;
+            }
+            skip_ws(data, pos);
+            if (pos >= data.size() || data[pos] != ':') {
+                reset_defaults();
+                return false;
+            }
+            ++pos;
+            skip_ws(data, pos);
+
+            if (key == "version") {
+                uint32_t v = 0;
+                if (!parse_json_u32(data, pos, v)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "coins") {
+                if (!parse_json_u32(data, pos, coins_)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "total_goals") {
+                if (!parse_json_u32(data, pos, total_goals_)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "total_wins") {
+                if (!parse_json_u32(data, pos, total_wins_)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "championships") {
+                if (!parse_json_u32(data, pos, championships_)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "selected_captain") {
+                uint32_t num = 0;
+                if (!parse_json_u32(data, pos, num)) {
+                    reset_defaults();
+                    return false;
+                }
+                if (num < kCaptainCount) {
+                    selected_captain_ = static_cast<CaptainType>(num);
+                }
+                parsed_any = true;
+            } else if (key == "selected_pitch") {
+                uint32_t num = 0;
+                if (!parse_json_u32(data, pos, num)) {
+                    reset_defaults();
+                    return false;
+                }
+                if (num < kPitchThemeCount) {
+                    selected_pitch_ = static_cast<PitchTheme>(num);
+                }
+                parsed_any = true;
+            } else if (key == "unlocked_captains") {
+                if (!parse_json_index_array(data, pos, unlocked_captains_)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "unlocked_pitches") {
+                if (!parse_json_index_array(data, pos, unlocked_pitches_)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else if (key == "unlocked_achievements") {
+                if (!parse_json_achievements(data, pos)) {
+                    reset_defaults();
+                    return false;
+                }
+                parsed_any = true;
+            } else {
+                if (!skip_json_value(data, pos)) {
+                    reset_defaults();
+                    return false;
+                }
+            }
+
+            skip_ws(data, pos);
+            if (pos < data.size() && data[pos] == ',') {
+                ++pos;
+                continue;
+            }
+            if (pos < data.size() && data[pos] == '}') {
+                ++pos;
+                return parsed_any;
+            }
+            reset_defaults();
+            return false;
+        }
+        reset_defaults();
+        return false;
+    }
+
+    bool deserialize_legacy_cfg(std::string_view data) noexcept {
+        bool parsed_any = false;
+        size_t pos = 0;
+        while (pos < data.size()) {
+            const size_t nl = data.find('\n', pos);
+            std::string_view line = (nl == std::string_view::npos)
+                ? data.substr(pos)
+                : data.substr(pos, nl - pos);
+            pos = (nl == std::string_view::npos) ? data.size() : nl + 1;
+
+            if (!line.empty() && line.back() == '\r') {
+                line.remove_suffix(1);
+            }
+            const size_t eq = line.find('=');
+            if (eq == std::string_view::npos) {
+                continue;
+            }
+            const std::string_view key = trim_ws(line.substr(0, eq));
+            const std::string_view val = trim_ws(line.substr(eq + 1));
+
+            uint32_t num = 0;
+            if (!parse_u32(val, num)) {
+                continue;
+            }
+
+            if (key == "coins") {
+                coins_ = num;
+                parsed_any = true;
+            } else if (key == "total_goals") {
+                total_goals_ = num;
+                parsed_any = true;
+            } else if (key == "total_wins") {
+                total_wins_ = num;
+                parsed_any = true;
+            } else if (key == "championships") {
+                championships_ = num;
+                parsed_any = true;
+            } else if (key == "selected_captain") {
+                if (num < kCaptainCount) {
+                    selected_captain_ = static_cast<CaptainType>(num);
+                }
+                parsed_any = true;
+            } else if (key == "selected_pitch") {
+                if (num < kPitchThemeCount) {
+                    selected_pitch_ = static_cast<PitchTheme>(num);
+                }
+                parsed_any = true;
+            } else if (key == "unlocked_captains") {
+                unpack_mask(num, unlocked_captains_);
+                parsed_any = true;
+            } else if (key == "unlocked_pitches") {
+                unpack_mask(num, unlocked_pitches_);
+                parsed_any = true;
+            } else if (key == "unlocked_achievements") {
+                unpack_mask(num, unlocked_achievements_);
+                parsed_any = true;
+            } else if (key == "version") {
+                parsed_any = true;
+            }
+        }
+        return parsed_any;
     }
 
     static bool parse_u32(std::string_view sv, uint32_t& out) noexcept {
