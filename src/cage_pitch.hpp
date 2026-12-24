@@ -1095,6 +1095,31 @@ private:
         }
     }
 
+    void apply_slide_tackle_hit(const PlayerState& tackler, PlayerState& victim,
+                                size_t victim_idx, Vec2 knock_dir,
+                                StepResult& result) noexcept {
+        const CaptainProfile prof = player_profile(tackler);
+        victim.vel = knock_dir * (config_.tackle_knockback_speed * prof.tackle_power_mult);
+        victim.stun_timer = std::max(victim.stun_timer, config_.tackle_stun_duration * prof.tackle_power_mult);
+        result.tackle_hit = true;
+
+        // Knock loose / steal the ball if the tackled opponent was in control range
+        const float steal_reach = victim.radius + ball_.radius + config_.kick_reach;
+        const Vec2 ball_delta = ball_.pos - victim.pos;
+        if (ball_.z <= config_.lob_clearance_height &&
+            dot(ball_delta, ball_delta) <= steal_reach * steal_reach) {
+            const float flen = length(tackler.facing);
+            const Vec2 steal_dir = (flen > 1e-4f) ? (tackler.facing * (1.0f / flen)) : knock_dir;
+            ball_.vel = steal_dir * (config_.player_tackle_speed * 0.85f);
+            ball_.is_mega_strike = false;
+            ball_.curve_spin = 0.0f;
+        }
+
+        if (tackler.team == Team::Left && has_relic(RelicType::ChainLightningTackles)) {
+            trigger_chain_lightning(victim_idx, victim.team, prof.tackle_power_mult, result);
+        }
+    }
+
     void resolve_player_collisions(StepResult& result) noexcept {
         for (size_t i = 0; i < players_.size(); ++i) {
             for (size_t j = i + 1; j < players_.size(); ++j) {
@@ -1119,22 +1144,10 @@ private:
 
                     if (a.team != b.team) {
                         if (a.is_tackling() && !b.is_stunned()) {
-                            const CaptainProfile prof_a = player_profile(a);
-                            b.vel = normal * (config_.tackle_knockback_speed * prof_a.tackle_power_mult);
-                            b.stun_timer = std::max(b.stun_timer, config_.tackle_stun_duration * prof_a.tackle_power_mult);
-                            result.tackle_hit = true;
-                            if (a.team == Team::Left && has_relic(RelicType::ChainLightningTackles)) {
-                                trigger_chain_lightning(j, b.team, prof_a.tackle_power_mult, result);
-                            }
+                            apply_slide_tackle_hit(a, b, j, normal, result);
                         }
                         if (b.is_tackling() && !a.is_stunned()) {
-                            const CaptainProfile prof_b = player_profile(b);
-                            a.vel = normal * (-config_.tackle_knockback_speed * prof_b.tackle_power_mult);
-                            a.stun_timer = std::max(a.stun_timer, config_.tackle_stun_duration * prof_b.tackle_power_mult);
-                            result.tackle_hit = true;
-                            if (b.team == Team::Left && has_relic(RelicType::ChainLightningTackles)) {
-                                trigger_chain_lightning(i, a.team, prof_b.tackle_power_mult, result);
-                            }
+                            apply_slide_tackle_hit(b, a, i, normal * -1.0f, result);
                         }
                     }
                 }

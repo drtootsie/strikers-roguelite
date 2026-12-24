@@ -991,6 +991,39 @@ void test_powerup_auto_spawn_and_tackle_cooldown() {
     assert(!sim.player(0).is_tackling());
 }
 
+void test_slide_tackle_ball_steal_and_knock_loose() {
+    strikers::PitchConfig cfg{};
+    cfg.auto_spawn_crates = false;
+    strikers::CagePitchSimulation sim{cfg};
+
+    auto& p0 = sim.player_mut(0);
+    auto& opp = sim.player_mut(3);
+    p0.pos = {500.0f, 360.0f};
+    p0.facing = {1.0f, 0.0f};
+    opp.pos = {545.0f, 360.0f};
+    opp.vel = {0.0f, 0.0f};
+
+    // Opponent is dribbling/holding the ball just ahead of them
+    sim.ball_mut().pos = {opp.pos.x + opp.radius + cfg.ball_radius + 4.0f, 360.0f};
+    sim.ball_mut().vel = {0.0f, 0.0f};
+
+    strikers::PlayerInput tackle_in{};
+    tackle_in.move = {1.0f, 0.0f};
+    tackle_in.tackle = true;
+
+    bool hit = false;
+    for (int i = 0; i < 12; ++i) {
+        const auto res = sim.step(1.0f / 60.0f, (i == 0) ? tackle_in : strikers::PlayerInput{});
+        if (res.tackle_hit) {
+            hit = true;
+            break;
+        }
+    }
+    assert(hit);
+    assert(sim.player(3).is_stunned());
+    assert(sim.ball().vel.x > cfg.player_tackle_speed * 0.5f);
+}
+
 void test_xbox_cert_safe_zones_controller_and_lifecycle() {
     // 1. 10-foot TV 90% safe zone (64..1216, 36..684 on 1280x720)
     const auto bounds = strikers::tv_safe_bounds();
@@ -1080,6 +1113,7 @@ int main() {
     test_unlockable_captains_dynamo_and_valkyrie_hyper_strikes();
     test_locker_room_shop_achievements_toasts_and_persistence();
     test_powerup_auto_spawn_and_tackle_cooldown();
+    test_slide_tackle_ball_steal_and_knock_loose();
     test_xbox_cert_safe_zones_controller_and_lifecycle();
     return 0;
 }
