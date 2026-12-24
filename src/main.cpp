@@ -17,6 +17,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 #include "cage_pitch.hpp"
 #include "meta_progression.hpp"
 #include "tournament.hpp"
+#include "xbox_cert.hpp"
 
 #include <algorithm>
 #include <array>
@@ -892,43 +893,61 @@ void draw_end_run_overlay(SDL_Renderer* renderer, bool champion, uint32_t coins)
     draw_text_centered(renderer, 640, 470, 2, "A: NEW RUN   |   Y: LOCKER ROOM", 203, 213, 225);
 }
 
+void draw_controller_disconnected_overlay(SDL_Renderer* renderer) noexcept {
+    SDL_SetRenderDrawColor(renderer, 10, 15, 30, 235);
+    SDL_Rect backdrop{240, 220, 800, 280};
+    SDL_RenderFillRect(renderer, &backdrop);
+    SDL_SetRenderDrawColor(renderer, 244, 63, 94, 255);
+    SDL_RenderDrawRect(renderer, &backdrop);
+
+    draw_text_centered(renderer, 640, 265, 3, "CONTROLLER DISCONNECTED", 244, 63, 94);
+    draw_text_centered(renderer, 640, 340, 2,
+                       "RECONNECT XBOX CONTROLLER TO RESUME", 248, 250, 252);
+    draw_text_centered(renderer, 640, 410, 2,
+                       "OR PRESS ENTER / SPACE FOR KEYBOARD", 203, 213, 225);
+}
+
 void draw_hud(SDL_Renderer* renderer,
               const strikers::CagePitchSimulation& sim,
               const strikers::TournamentRun& tournament,
               const strikers::MetaProgression& meta) noexcept {
+    const int safe_x = strikers::kTvSafeMarginX;
+    const int safe_y = strikers::kTvSafeMarginY;
+    const int safe_right = strikers::kLogicalWidth - strikers::kTvSafeMarginX;
     const int left_pips = std::min(sim.score_left(), 10);
     const int right_pips = std::min(sim.score_right(), 10);
 
     SDL_SetRenderDrawColor(renderer, 56, 189, 248, 255);
     for (int i = 0; i < left_pips; ++i) {
-        SDL_Rect pip{590 - i * 18, 20, 12, 18};
+        SDL_Rect pip{590 - i * 18, safe_y, 12, 18};
         SDL_RenderFillRect(renderer, &pip);
     }
 
     SDL_SetRenderDrawColor(renderer, 244, 63, 94, 255);
     for (int i = 0; i < right_pips; ++i) {
-        SDL_Rect pip{678 + i * 18, 20, 12, 18};
+        SDL_Rect pip{678 + i * 18, safe_y, 12, 18};
         SDL_RenderFillRect(renderer, &pip);
     }
 
-    // Active player Turbo Stamina gauge (top-left)
+    // Active player Turbo Stamina gauge (top-left, inside 90% TV safe zone)
     const auto& active = sim.player(sim.active_left_index());
     const int stamina_w = 140;
     const int stamina_h = 10;
-    SDL_Rect frame{60, 24, stamina_w + 4, stamina_h + 4};
+    SDL_Rect frame{safe_x, safe_y + 4, stamina_w + 4, stamina_h + 4};
     SDL_SetRenderDrawColor(renderer, 30, 41, 59, 255);
     SDL_RenderFillRect(renderer, &frame);
     SDL_SetRenderDrawColor(renderer, active.is_using_turbo ? 250 : 34, active.is_using_turbo ? 204 : 211, active.is_using_turbo ? 21 : 238, 255);
-    SDL_Rect fill{62, 26, static_cast<int>(std::lround(stamina_w * std::clamp(active.turbo_stamina, 0.0f, 1.0f))), stamina_h};
+    SDL_Rect fill{safe_x + 2, safe_y + 6, static_cast<int>(std::lround(stamina_w * std::clamp(active.turbo_stamina, 0.0f, 1.0f))), stamina_h};
     SDL_RenderFillRect(renderer, &fill);
 
     const std::string coins_txt = std::string("COINS ") + std::to_string(meta.coins());
-    draw_text(renderer, 222, 22, 2, coins_txt, 250, 204, 21);
+    draw_text(renderer, safe_x + 162, safe_y + 2, 2, coins_txt, 250, 204, 21);
 
-    // 4-Round Tournament Bracket pips (top-right)
+    // 4-Round Tournament Bracket pips (top-right, inside 90% TV safe zone)
+    const int bracket_start_x = safe_right - (static_cast<int>(strikers::TournamentRun::kTotalRounds) * 32 - 10);
     for (size_t r = 0; r < strikers::TournamentRun::kTotalRounds; ++r) {
-        const int px = 1090 + static_cast<int>(r) * 32;
-        const int py = 22;
+        const int px = bracket_start_x + static_cast<int>(r) * 32;
+        const int py = safe_y + 2;
         SDL_Rect pip{px, py, 22, 14};
         if (r < tournament.current_round() || tournament.phase() == strikers::TournamentPhase::Champion) {
             SDL_SetRenderDrawColor(renderer, 74, 222, 128, 255);
@@ -987,11 +1006,13 @@ int main(int argc, char* argv[]) {
     }
     SDL_RenderSetLogicalSize(renderer, 1280, 720);
 
+    strikers::XboxCertRuntime xbox_cert{};
     SDL_GameController* controller = nullptr;
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
         if (SDL_IsGameController(i)) {
             controller = SDL_GameControllerOpen(i);
             if (controller) {
+                xbox_cert.controller.on_controller_connected();
                 break;
             }
         }
@@ -1037,17 +1058,38 @@ int main(int argc, char* argv[]) {
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) {
                 running = false;
+            } else if (e.type == SDL_APP_TERMINATING) {
+                xbox_cert.lifecycle.on_terminating();
+                if (xbox_cert.lifecycle.consume_save_requested() && !save_file_path.empty()) {
+                    meta.save_to_file(save_file_path);
+                }
+                running = false;
+            } else if (e.type == SDL_APP_WILLENTERBACKGROUND || e.type == SDL_APP_DIDENTERBACKGROUND) {
+                xbox_cert.lifecycle.on_will_enter_background();
+                if (xbox_cert.lifecycle.consume_save_requested() && !save_file_path.empty()) {
+                    meta.save_to_file(save_file_path);
+                }
+            } else if (e.type == SDL_APP_WILLENTERFOREGROUND || e.type == SDL_APP_DIDENTERFOREGROUND) {
+                xbox_cert.lifecycle.on_did_enter_foreground();
+                last = SDL_GetPerformanceCounter();
             } else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) {
                 running = false;
-            } else if (e.type == SDL_CONTROLLERDEVICEADDED && !controller) {
-                if (SDL_IsGameController(e.cdevice.which)) {
+            } else if (e.type == SDL_KEYDOWN && xbox_cert.controller.is_prompt_active() &&
+                       (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_SPACE)) {
+                xbox_cert.controller.dismiss_prompt_with_keyboard();
+            } else if (e.type == SDL_CONTROLLERDEVICEADDED) {
+                if (!controller && SDL_IsGameController(e.cdevice.which)) {
                     controller = SDL_GameControllerOpen(e.cdevice.which);
+                }
+                if (controller) {
+                    xbox_cert.controller.on_controller_connected();
                 }
             } else if (e.type == SDL_CONTROLLERDEVICEREMOVED && controller) {
                 SDL_Joystick* joy = SDL_GameControllerGetJoystick(controller);
                 if (joy && SDL_JoystickInstanceID(joy) == e.cdevice.which) {
                     SDL_GameControllerClose(controller);
                     controller = nullptr;
+                    xbox_cert.controller.on_controller_disconnected();
                 }
             }
         }
@@ -1138,7 +1180,9 @@ int main(int argc, char* argv[]) {
         prev_lob_pressed = lob_held;
 
         if (draft_toggle_edge) {
-            if (in_locker_room) {
+            if (xbox_cert.should_pause_simulation()) {
+            // Hold simulation & menu state while suspended or awaiting controller reconnect.
+        } else if (in_locker_room) {
                 in_locker_room = false;
                 in_draft_screen = true;
             } else {
@@ -1146,7 +1190,9 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        if (in_locker_room) {
+        if (xbox_cert.should_pause_simulation()) {
+            // Hold simulation & menu state while suspended or awaiting controller reconnect.
+        } else if (in_locker_room) {
             auto tab_item_count = [](LockerTab t) noexcept -> size_t {
                 switch (t) {
                     case LockerTab::Captains: return strikers::kCaptainCount;
@@ -1296,7 +1342,9 @@ int main(int argc, char* argv[]) {
                 pitch_prof.name + "] | " + opp.round_label + " vs " + opp.squad_name + " (" +
                 std::to_string(last_left_score) + " : " + std::to_string(last_right_score) +
                 ") | Coins: " + std::to_string(last_coins_title);
-            if (in_locker_room) {
+            if (xbox_cert.should_pause_simulation()) {
+            // Hold simulation & menu state while suspended or awaiting controller reconnect.
+        } else if (in_locker_room) {
                 title = std::string("Strikers Locker Room | Coins: ") + std::to_string(last_coins_title) +
                     " | Achievements: " + std::to_string(meta.unlocked_achievement_count()) + "/" +
                     std::to_string(strikers::kAchievementCount);
@@ -1323,7 +1371,9 @@ int main(int argc, char* argv[]) {
         draw_players(renderer, sim, ticks_ms);
         draw_ball(renderer, sim, ticks_ms);
         draw_hud(renderer, sim, tournament, meta);
-        if (in_locker_room) {
+        if (xbox_cert.should_pause_simulation()) {
+            // Hold simulation & menu state while suspended or awaiting controller reconnect.
+        } else if (in_locker_room) {
             draw_locker_room_overlay(renderer, meta, locker_tab, locker_item_index);
         } else if (in_draft_screen) {
             draw_captain_draft_overlay(renderer, meta, sim.left_captain());
@@ -1333,6 +1383,9 @@ int main(int argc, char* argv[]) {
             draw_end_run_overlay(renderer, true, meta.coins());
         } else if (tournament.phase() == strikers::TournamentPhase::Eliminated) {
             draw_end_run_overlay(renderer, false, meta.coins());
+        }
+        if (xbox_cert.controller.is_prompt_active()) {
+            draw_controller_disconnected_overlay(renderer);
         }
         draw_toast_popup(renderer, meta.active_toast());
 
