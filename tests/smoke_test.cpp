@@ -957,6 +957,39 @@ void test_locker_room_shop_achievements_toasts_and_persistence() {
     assert(fallback.selected_pitch() == strikers::PitchTheme::NeonCage);
 }
 
+void test_powerup_auto_spawn_and_tackle_cooldown() {
+    strikers::PitchConfig cfg{};
+    cfg.auto_spawn_crates = true;
+    cfg.crate_spawn_interval = 1.0f;
+    strikers::CagePitchSimulation sim{cfg};
+    assert(sim.active_powerup_crate_count() == 0);
+
+    // Initial crate_spawn_timer_ is crate_spawn_interval * 0.5f -> 0.5s
+    for (int i = 0; i < 40; ++i) {
+        sim.step(1.0f / 60.0f);
+    }
+    assert(sim.active_powerup_crate_count() == 1);
+
+    // Verify tackle cooldown prevents immediate re-tackle
+    strikers::PlayerInput tackle_in{};
+    tackle_in.move = {1.0f, 0.0f};
+    tackle_in.tackle = true;
+    sim.step(1.0f / 60.0f, tackle_in);
+    assert(sim.player(0).is_tackling());
+    assert(sim.player(0).tackle_cooldown > 0.0f);
+
+    // Wait for tackle_duration to finish while cooldown is still active
+    const int dur_frames = static_cast<int>(std::ceil(cfg.tackle_duration * 60.0f)) + 1;
+    for (int i = 0; i < dur_frames; ++i) {
+        sim.step(1.0f / 60.0f);
+    }
+    assert(!sim.player(0).is_tackling());
+    assert(sim.player(0).tackle_cooldown > 0.0f);
+
+    sim.step(1.0f / 60.0f, tackle_in);
+    assert(!sim.player(0).is_tackling());
+}
+
 }  // namespace
 
 int main() {
@@ -982,5 +1015,6 @@ int main() {
     test_relic_effects_in_simulation();
     test_unlockable_captains_dynamo_and_valkyrie_hyper_strikes();
     test_locker_room_shop_achievements_toasts_and_persistence();
+    test_powerup_auto_spawn_and_tackle_cooldown();
     return 0;
 }
