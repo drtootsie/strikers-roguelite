@@ -389,7 +389,7 @@ public:
 
     explicit CagePitchSimulation(const PitchConfig& config = PitchConfig{}) noexcept
         : config_(config) {
-        reset_kickoff();
+        reset_match();
     }
 
     const PitchConfig& config() const noexcept { return config_; }
